@@ -53,6 +53,7 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
             if s.show == "city" { sang.autocomplete(mut v, t, "it", "City", s.text, CITIES, s.popup, |move x| .Text(move x), |p| .Popup(p), |i| .City(i)) }
             if s.show == "date" { sang.date_field(mut v, t, "it", "Date", s.date, s.calendar, |p| .Calendar(p), |d| .Date(d), max: .Some(std.time.add_days(DAY, 3))) }
             if s.show == "time" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), min: .Some(sang.time_at(9 * 60 + 30)), max: .Some(sang.time_at(17 * 60))) }
+            if s.show == "dial" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), face: .Dial, step: 1, min: .Some(sang.time_at(9 * 60)), max: .Some(sang.time_at(17 * 60 + 30))) }
             if s.show == "time12" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), twelve_hour: true, step: 15) }
             if s.show == "select" { sang.select(mut v, t, "it", "Role", VIEWS, s.role, s.open, .Toggle, |i| .Role(i)) }
             if s.show == "view" { sang.toggle_group(mut v, t, "it", VIEWS, s.view, |i| .View(i)) }
@@ -363,4 +364,79 @@ test "times read correctly around noon and midnight, and steps go round" {
     assert sang.time_text(sang.time_at(725), true) == "12:05 PM" && sang.time_text(sang.time_at(1439), true) == "11:59 PM"
     assert sang.step_time(1439, 5, false) == 0 && sang.step_time(0, 5, true) == 1435
     assert sang.step_time(607, 5, false) == 610 && sang.step_time(607, 5, true) == 605
+}
+
+/// A press on the dial at `x`, `y` from its centre, through `moves`, and the release at the last one.
+priv fn drag(mut s: App, mut w: ui.Scene<Msg>, points: [(f32, f32)]) {
+    let .Some(r) = w.rect_of(it().child("popup").child("panel").child("clock").child("face").child("action")) else { assert false; return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    for i in 0..points.len() {
+        let x = cx + points[i].0
+        let y = cy + points[i].1
+        if i == 0 { w.input_with(mut s, .Down { x, y }, draw, on) } else { w.input_with(mut s, .Move { x, y }, draw, on) }
+        frame(mut s, mut w)
+    }
+    let last = points[points.len() - 1]
+    w.input_with(mut s, .Up { x: cx + last.0, y: cy + last.1 }, draw, on)
+    frame(mut s, mut w)
+}
+
+test "a dial takes the hour, moves on to the minutes and waits for OK" {
+    let s = App { show: "dial" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    // 3 o'clock on the inner ring is 15, and 4 o'clock is 16. The hand stays on the hour until let go.
+    let .Some(r) = w.rect_of(it().child("popup").child("panel").child("clock").child("face").child("action")) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5 + 62.0, y: r.y + r.h * 0.5 }, draw, on)
+    assert sang.minutes_of(s.clock.cursor) == 15 * 60 && s.clock.hand is .Hour
+    w.input_with(mut s, .Up { x: r.x + r.w * 0.5 + 62.0, y: r.y + r.h * 0.5 }, draw, on)
+    frame(mut s, mut w)
+    assert s.clock.hand is .Minute && s.clock.open
+    // Down to 30, then a little past it: 1 minute is 6 degrees.
+    drag(mut s, mut w, [(94.0, 0.0), (0.0, 94.0), (-10.0, 94.0)])
+    assert sang.minutes_of(s.clock.cursor) == 15 * 60 + 31 && s.clock.open && s.time is .None
+    let clock = it().child("popup").child("panel").child("clock")
+    click(mut s, mut w, clock.child("head").index(0).child("cell"))
+    assert s.clock.hand is .Hour
+    click(mut s, mut w, clock.child("foot").child("ok").child("action"))
+    assert s.time == .Some(sang.time_at(15 * 60 + 31)) && !s.clock.open
+}
+
+test "a dial stops at its range, follows a drag outside itself and ignores its centre" {
+    let s = App { show: "dial" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    // 18 on the inner ring is after the end, and minutes past 30 are too once the hour is 17.
+    drag(mut s, mut w, [(62.0, 0.0), (0.0, 62.0)])
+    assert sang.minutes_of(s.clock.cursor) == 17 * 60
+    drag(mut s, mut w, [(0.0, 94.0), (-94.0, 0.0)])
+    assert sang.minutes_of(s.clock.cursor) == 17 * 60 + 30
+    drag(mut s, mut w, [(94.0, 0.0), (300.0, 0.0), (1.0, 1.0)])
+    assert sang.minutes_of(s.clock.cursor) == 17 * 60 + 15
+}
+
+test "the arrow keys turn the dial to the hand they move, and Enter picks" {
+    let s = App { show: "dial" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    press(mut s, mut w, .Right)
+    assert s.clock.hand is .Minute
+    press(mut s, mut w, .Up)
+    assert s.clock.hand is .Hour
+    // It passes over 3, which is out of range, without losing the minute. A press on the face takes the
+    // focus, which mustn't keep Enter from picking.
+    drag(mut s, mut w, [(94.0, 0.0), (62.0, 0.0)])
+    press(mut s, mut w, .Enter)
+    assert s.time == .Some(sang.time_at(15 * 60 + 1)) && !s.clock.open
+}
+
+test "a point on the dial means the right time on each ring, half and step" {
+    // Twelve is on the outer ring, midnight on the inner one.
+    assert sang.dial_time(0.0, -94.0, 0, .Hour, false, 5) == 720 && sang.dial_time(0.0, -62.0, 0, .Hour, false, 5) == 0
+    // Just left of the top rounds up to the top, not to 12 more.
+    assert sang.dial_time(-3.0, -94.0, 65, .Hour, false, 5) == 725 && sang.dial_time(-1.0, -94.0, 65, .Minute, false, 5) == 60
+    assert sang.dial_time(-94.0, 0.0, 5, .Hour, true, 5) == 545 && sang.dial_time(-94.0, 0.0, 725, .Hour, true, 5) == 1265
+    assert sang.dial_time(0.0, -94.0, 725, .Hour, true, 5) == 725 && sang.dial_time(0.0, -94.0, 65, .Hour, true, 5) == 5
+    assert sang.dial_time(94.0, 0.0, 60, .Minute, false, 15) == 75 && sang.dial_time(94.0, 10.0, 60, .Minute, false, 1) == 76
 }

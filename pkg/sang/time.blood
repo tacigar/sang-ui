@@ -2,13 +2,21 @@
 namespace sang
 
 priv const DAY_MINUTES: u64 = 1440
-priv const HALVES: [str; 2] = ["AM", "PM"]
+const HALVES: [str; 2] = ["AM", "PM"]
+
+/// How a time field lets you choose: `Grid` shows every hour and minute, and `Dial` a clock face.
+@derive(Copy, Eq, Show) pub enum ClockFace { Grid, Dial }
+
+/// The hand that a dial moves.
+@derive(Copy, Eq, Show) pub enum Hand { Hour, Minute }
 
 /// The state of a time field, owned by the caller. `cursor` is the time on show, not yet chosen.
 @derive(Copy, Eq)
 pub struct TimePopup {
     pub open: bool = false
     pub cursor: std.time.TimeOfDay
+    /// Which hand a dial shows. The grid ignores it.
+    pub hand: Hand = .Hour
 }
 
 /// A closed popup that opens at `minutes` after midnight.
@@ -18,9 +26,11 @@ pub struct TimeProps {
     pub helper: str = ""
     pub error: str = ""
     pub tone: Tone = .Primary
+    pub face: ClockFace = .Grid
     /// Show hours as 1 to 12 with AM and PM.
     pub twelve_hour: bool = false
-    /// Minutes that Left and Right move by. The clock never shows minutes closer together than 5.
+    /// Minutes that Left, Right and the hand of a dial move by. The grid never shows minutes closer
+    /// together than 5.
     pub step: u64 = 5
     /// The first and last times that can be picked.
     pub min: Option<std.time.TimeOfDay> = .None
@@ -29,8 +39,8 @@ pub struct TimeProps {
 
 fn TimeProps.allows(p: TimeProps, m: u64) -> bool { m >= p.first() && m <= p.last() }
 
-priv fn TimeProps.first(p: TimeProps) -> u64 { match p.min { .Some(x) => minutes_of(x), .None => 0 } }
-priv fn TimeProps.last(p: TimeProps) -> u64 { match p.max { .Some(x) => minutes_of(x), .None => DAY_MINUTES - 1 } }
+fn TimeProps.first(p: TimeProps) -> u64 { match p.min { .Some(x) => minutes_of(x), .None => 0 } }
+fn TimeProps.last(p: TimeProps) -> u64 { match p.max { .Some(x) => minutes_of(x), .None => DAY_MINUTES - 1 } }
 
 /// The time `minutes` after midnight, going round after a day.
 pub fn time_at(minutes: u64) -> std.time.TimeOfDay {
@@ -51,7 +61,7 @@ pub fn time_text(x: std.time.TimeOfDay, twelve_hour: bool) -> str {
     if twelve_hour { "${(h + 11) % 12 + 1}:${m} ${HALVES[h / 12]}" } else { "${two_digits(h)}:${m}" }
 }
 
-priv fn two_digits(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+fn two_digits(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 
 /// The next multiple of `step` minutes after `m`, or before it with `back`, going round at midnight.
 fn step_time(m: u64, step: u64, back: bool) -> u64 {
@@ -124,10 +134,14 @@ pub fn clock<Msg>(
     }
 }
 
-/// `m`, or the nearest time that can be picked.
-priv fn TimeProps.nearest(p: TimeProps, m: u64) -> u64 { std.num.min<u64>(std.num.max<u64>(m, p.first()), p.last()) }
+/// `m`, or the nearest time that can be picked. The hour gives way first, so that a hand passing over
+/// hours out of range doesn't lose the minutes.
+fn TimeProps.nearest(p: TimeProps, m: u64) -> u64 {
+    let hour = std.num.min<u64>(std.num.max<u64>(m / 60, p.first() / 60), p.last() / 60)
+    std.num.min<u64>(std.num.max<u64>(hour * 60 + m % 60, p.first()), p.last())
+}
 
-priv fn time_cell<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, name: str, on: bool, ok: bool, move msg: Msg) {
+fn time_cell<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, name: str, on: bool, ok: bool, move msg: Msg) {
     let c = t.tone(tone)
     let base = ui.Style {
         font: theme_font(t, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
@@ -149,9 +163,9 @@ priv fn time_cell<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, na
 }
 
 /// A field that opens a clock. Store the state that `send` gives you; on a pick, store the time and
-/// set `open` to false. An hour stays open for the minutes; a minute or OK picks. While open, Up and
-/// Down move an hour later and earlier, Right and Left a step of minutes, Enter picks and Escape
-/// closes. The trigger is `key/trigger/action`.
+/// set `open` to false. An hour stays open for the minutes. A minute picks in the grid; the dial waits
+/// for OK. While open, Up and Down move an hour later and earlier, Right and Left a step of minutes,
+/// Enter picks and Escape closes. The trigger is `key/trigger/action`.
 pub fn time_field<Msg>(
     mut v: ui.View<Msg>, t: Theme, key: str, label: str, selected: Option<std.time.TimeOfDay>, state: TimePopup,
     send: |TimePopup| -> Msg, pick: |std.time.TimeOfDay| -> Msg, p: TimeProps = TimeProps {},
@@ -170,16 +184,19 @@ pub fn time_field<Msg>(
             field_icon(mut v, t, "clock")
         }
         if state.open {
-            v.key(.Up, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(at + 60) }))
-            v.key(.Down, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(at + DAY_MINUTES - 60) }))
-            v.key(.Right, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(step_time(at, p.step, false)) }))
-            v.key(.Left, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(step_time(at, p.step, true)) }))
+            v.key(.Up, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(at + 60), hand: .Hour }))
+            v.key(.Down, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(at + DAY_MINUTES - 60), hand: .Hour }))
+            v.key(.Right, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(step_time(at, p.step, false)), hand: .Minute }))
+            v.key(.Left, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(step_time(at, p.step, true)), hand: .Minute }))
             v.key(.Escape, ui.Mods {}, send(TimePopup { open: false, cursor: state.cursor }))
             v.key(.Tab, ui.Mods {}, send(TimePopup { open: false, cursor: state.cursor }))
             // On a time out of range Enter does nothing. Left unbound, it would press the trigger and close.
             v.key(.Enter, ui.Mods {}, if p.allows(at) { pick(state.cursor) } else { send(state) })
             let panel = popup(mut v, t, .{ w: .Hug }, send(TimePopup { open: false, cursor: state.cursor }))
-            clock(mut v, t, "clock", state.cursor, |x| send(TimePopup { open: true, cursor: x }), pick, p)
+            match p.face {
+                .Grid => clock(mut v, t, "clock", state.cursor, |x| send(TimePopup { open: true, cursor: x }), pick, p)
+                .Dial => dial(mut v, t, "clock", state, send, pick, p)
+            }
             popup_end(mut v, move panel)
         }
         field_note(mut v, t, p.helper, p.error)

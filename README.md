@@ -55,6 +55,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `input` | `text_field`, `select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
 | `date` | `date_field`, `calendar` |
 | `time` | `time_field`, `clock` |
+| `dial` | `dial`, the clock face of `time_field` with `face: .Dial` |
 | `popup` | `menu`, `autocomplete`, `toggle_group`, `tooltip`, `drawer` |
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |

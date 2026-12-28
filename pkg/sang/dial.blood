@@ -1,0 +1,145 @@
+/// A clock face with a hand to drag, for `time_field` and on its own.
+namespace sang
+
+priv const TAU: f32 = 6.2831853
+priv const FACE: f32 = 228.0
+/// How far the numbers are from the centre: the outer ring, and the inner ring of a 24-hour dial.
+priv const OUTER: f32 = 94.0
+priv const INNER: f32 = 62.0
+priv const DOT: f32 = 16.0
+/// The end of the hand between two numbers.
+priv const SHORT: f32 = 74.0
+priv const SMALL_DOT: f32 = 5.0
+
+/// The minutes after midnight that a point on the dial means, `x` to the right of the centre and `y`
+/// below it, when `at` is the time so far. The inner ring of a 24-hour dial has 00 and 13 to 23.
+fn dial_time(x: f32, y: f32, at: u64, hand: Hand, twelve_hour: bool, step: u64) -> u64 {
+    let angle = std.f32.atan2(x, 0.0 - y) / TAU
+    let turn = if angle < 0.0 { angle + 1.0 } else { angle }
+    match hand {
+        .Hour => {
+            let n = std.f32.round(turn * 12.0).to_u64() % 12
+            let afternoon = if twelve_hour { at >= 720 } else {
+                let far = std.f32.sqrt(x * x + y * y) >= (OUTER + INNER) * 0.5
+                // 12 is on the outer ring and 00 on the inner one.
+                if n == 0 { far } else { !far }
+            }
+            (if afternoon { n + 12 } else { n }) * 60 + at % 60
+        }
+        .Minute => {
+            let s = std.num.clamp<u64>(step, 1, 60)
+            let m = std.f32.round(turn * 60.0 / s.to_f32()).to_u64() * s
+            at / 60 * 60 + (if m >= 60 { 0 } else { m })
+        }
+    }
+}
+
+/// Where a value is on the dial, from the top left of the face.
+priv fn spot(turn: f32, radius: f32) -> (f32, f32) {
+    let a = turn * TAU
+    (FACE * 0.5 + radius * std.f32.sin(a), FACE * 0.5 - radius * std.f32.cos(a))
+}
+
+priv fn hour_spot(h: u64, twelve_hour: bool) -> (f32, f32) {
+    spot((h % 12).to_f32() / 12.0, if twelve_hour || (h >= 1 && h <= 12) { OUTER } else { INNER })
+}
+
+/// A clock face. Drag its hand or click a number: the hour comes first, and letting go moves on to the
+/// minutes. The hour and minute above it switch back. `send` receives the new state, and `pick` the
+/// time chosen with OK. The face is `key/face/action`; the hour and minute are `key/head/<0 or 1>/cell`.
+pub fn dial<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, state: TimePopup,
+    send: |TimePopup| -> Msg, pick: |std.time.TimeOfDay| -> Msg, p: TimeProps = TimeProps {},
+) {
+    let c = t.tone(p.tone)
+    let at = minutes_of(state.cursor)
+    let hour = at / 60
+    let minute = at % 60
+    let on_hour = state.hand is .Hour
+    v.col(key, ui.Box { w: .Fixed { pt: FACE }, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+            v.col_ix(0, ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
+                let label = if p.twelve_hour { "${(hour + 11) % 12 + 1}" } else { two_digits(hour) }
+                head_cell(mut v, t, p.tone, label, "${label} hours", on_hour, send(TimePopup { hand: .Hour, ..state }))
+            }
+            text(mut v, t, "colon", ":", variant: .Title)
+            v.decorative()
+            v.col_ix(1, ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
+                head_cell(mut v, t, p.tone, two_digits(minute), "${two_digits(minute)} minutes", !on_hour, send(TimePopup { hand: .Minute, ..state }))
+            }
+            v.spacer("space", .Fill, .Fixed { pt: 0.0 })
+            if p.twelve_hour {
+                v.row("half", ui.Box { w: .Hug }) { mut v =>
+                    for i in 0..2u64 {
+                        v.col_ix(i, ui.Box { w: .Fixed { pt: 38.0 }, pad: ui.Insets.all(1.0) }) { mut v =>
+                            time_cell(mut v, t, .Neutral, HALVES[i], HALVES[i], i == hour / 12, true, send(TimePopup { cursor: time_at(p.nearest(at % 720 + i * 720)), ..state }))
+                        }
+                    }
+                }
+            }
+        }
+        v.stack("face", ui.Box { h: .Fixed { pt: FACE } }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, FACE, FACE), fill: tint(t, 0.06), radius: FACE * 0.5 })
+            // Between two numbers the hand is short and ends in a small dot, so that it covers neither.
+            let between = !on_hour && minute % 5 != 0
+            let end = if between { SMALL_DOT } else { DOT }
+            let (x, y) = if on_hour { hour_spot(hour, p.twelve_hour) } else { spot(minute.to_f32() / 60.0, if between { SHORT } else { OUTER }) }
+            let middle = FACE * 0.5
+            let ink = c.main
+            v.canvas("hand", ui.Size { w: FACE, h: FACE }) { mut g, _ =>
+                g.line(ui.canvas.Pt { x: middle, y: middle }, ui.canvas.Pt { x, y }, ui.canvas.StrokeStyle { width: 2.0, ink })
+            }
+            v.decorative()
+            v.stack("numbers", ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(middle - 3.0, middle - 3.0, 6.0, 6.0), fill: ink, radius: 3.0 })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - end, y - end, end * 2.0, end * 2.0), fill: ink, radius: end })
+                for i in 0..(if on_hour && !p.twelve_hour { 24u64 } else { 12u64 }) {
+                    let h = if p.twelve_hour { hour / 12 * 12 + i } else { i }
+                    let (nx, ny) = if on_hour { hour_spot(h, p.twelve_hour) } else { spot(i.to_f32() / 12.0, OUTER) }
+                    let chosen = if on_hour { h == hour } else { i * 5 == minute }
+                    let ok = if on_hour { h * 60 + 59 >= p.first() && h * 60 <= p.last() } else { p.allows(hour * 60 + i * 5) }
+                    let label = if !on_hour { two_digits(i * 5) } else if p.twelve_hour { "${(i + 11) % 12 + 1}" } else { two_digits(h) }
+                    let inner = on_hour && !p.twelve_hour && (h == 0 || h > 12)
+                    let pt = if inner { 11.5 } else { 13.5 }
+                    let line = pt * t.font_scale * 1.3
+                    let _ = v.paint_text(label, ui.PaintText {
+                        at: ui.Rect.new(nx - DOT, ny - line * 0.5, DOT * 2.0, line)
+                        font: theme_font(t, pt, if chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+                        color: if chosen { c.on } else if !ok { ui.Color.over_srgb(t.palette.paper, t.palette.text, 0.35) } else if inner { t.palette.muted } else { t.palette.text }
+                    })
+                }
+            }
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), corners: .Circle })
+            v.button_box("action", if on_hour { "Hour" } else { "Minute" }, .Fill, .Fill, hit, send(state))
+            v.describe_range((if on_hour { hour } else { minute }).to_f32(), 0.0, if on_hour { 23.0 } else { 59.0 }, true, true)
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { return .None }
+                let dx = ev.x - ev.rect.x - ev.rect.w * 0.5
+                let dy = ev.y - ev.rect.y - ev.rect.h * 0.5
+                // The centre has no direction.
+                let next = if dx * dx + dy * dy < 100.0 { at } else { p.nearest(dial_time(dx, dy, at, state.hand, p.twelve_hour, p.step)) }
+                let hand: Hand = if ev.kind is .End { .Minute } else { state.hand }
+                if next == at && hand == state.hand { .None } else { .Some(send(TimePopup { open: true, cursor: time_at(next), hand })) }
+            })
+        }
+        v.row("foot", ui.Box { justify: .End }) { mut v =>
+            button(mut v, t, "ok", "OK", pick(state.cursor), size: .Sm, tone: p.tone, disabled: !p.allows(at))
+        }
+    }
+}
+
+priv fn head_cell<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, name: str, on: bool, move msg: Msg) {
+    let c = t.tone(tone)
+    let st = v.style(ui.Style {
+        font: theme_font(t, 20.0, ui.FACE_SEMIBOLD, .Center)
+        radius: t.radius * 0.75
+        pad: ui.Insets.xy(0.0, line_pad(t, 36.0, 20.0))
+        bg: .Some(if on { c.soft } else { ui.Color.clear() })
+        hover_bg: .Some(if on { c.soft_hover } else { tint(t, 0.08) })
+        color: .Some(if on { c.ink } else { t.palette.text })
+        focus_for: v.scope_id().child("cell")
+    })
+    v.button_box("cell", label, .Fill, .Fixed { pt: 36.0 }, st, move msg)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+}
