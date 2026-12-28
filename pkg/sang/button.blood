@@ -1,0 +1,145 @@
+/// Buttons and icon buttons.
+namespace sang
+
+@derive(Copy, Eq, Show) pub enum Variant { Contained, Soft, Outlined, Text }
+
+/// Icon names are the platform's symbol names (SF Symbols on macOS), as in `ui.View.system_symbol`.
+pub struct ButtonProps {
+    pub variant: Variant = .Contained
+    pub tone: Tone = .Primary
+    pub size: Size = .Md
+    pub start_icon: str = ""
+    pub end_icon: str = ""
+    pub disabled: bool = false
+    /// Shows a spinner in place of the start icon and stops sending the message.
+    pub loading: bool = false
+    pub full_width: bool = false
+}
+
+@derive(Copy)
+struct Metrics { h: f32, pad: f32, font: f32, icon: f32, gap: f32 }
+
+fn metrics(size: Size) -> Metrics {
+    match size {
+        .Sm => Metrics { h: 28.0, pad: 10.0, font: 12.0, icon: 14.0, gap: 5.0 }
+        .Md => Metrics { h: 36.0, pad: 16.0, font: 13.5, icon: 16.0, gap: 7.0 }
+        .Lg => Metrics { h: 44.0, pad: 22.0, font: 15.0, icon: 18.0, gap: 8.0 }
+    }
+}
+
+/// Fill, hover, pressed, text and border colours of one variant.
+@derive(Copy)
+struct Skin { bg: ui.Color, hover: ui.Color, pressed: ui.Color, fg: ui.Color, border: ui.Color, border_w: f32 }
+
+fn skin(t: Theme, variant: Variant, tone: Tone) -> Skin {
+    let c = t.tone(tone)
+    let none = ui.Color.clear()
+    match variant {
+        .Contained => Skin { bg: c.main, hover: c.hover, pressed: c.pressed, fg: c.on, border: none, border_w: 0.0 }
+        .Soft => Skin { bg: c.soft, hover: c.soft_hover, pressed: c.soft_pressed, fg: c.ink, border: none, border_w: 0.0 }
+        .Outlined => Skin { bg: none, hover: c.soft, pressed: c.soft_hover, fg: c.ink, border: c.main.with_alpha(0.55), border_w: 1.0 }
+        .Text => Skin { bg: none, hover: c.soft, pressed: c.soft_hover, fg: c.ink, border: none, border_w: 0.0 }
+    }
+}
+
+/// Disabled buttons are grey whatever their tone, so that they don't look like a faint live one.
+fn disabled_skin(t: Theme, variant: Variant) -> Skin {
+    let none = ui.Color.clear()
+    let filled = variant is .Contained | .Soft
+    let bg = if filled { ui.Color.over_srgb(t.palette.paper, t.palette.text, 0.09) } else { none }
+    let fg = ui.Color.over_srgb(t.palette.paper, t.palette.text, 0.42)
+    Skin { bg, hover: bg, pressed: bg, fg, border: t.palette.divider, border_w: if variant is .Outlined { 1.0 } else { 0.0 } }
+}
+
+/// A push button. Its focusable node is `key/action`.
+pub fn button<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, move msg: Msg, p: ButtonProps = ButtonProps {}) {
+    let m = metrics(p.size)
+    let s = if p.disabled { disabled_skin(t, p.variant) } else { skin(t, p.variant, p.tone) }
+    let idle = p.disabled || p.loading
+    let lead = p.loading || p.start_icon != ""
+    let trail = p.end_icon != ""
+    let extra = m.icon + m.gap
+    let w: ui.Sizing = if p.full_width { .Fill } else { .Hug }
+    v.stack(key, ui.Box { w, h: .Fixed { pt: m.h } }) { mut v =>
+        let id = v.scope_id().child("action")
+        let base = ui.Style {
+            font: theme_font(t, m.font, ui.FACE_MEDIUM, .Center)
+            pad: ui.Insets {
+                left: m.pad + (if lead { extra } else { 0.0 })
+                top: line_pad(t, m.h, m.font)
+                right: m.pad + (if trail { extra } else { 0.0 })
+                bottom: line_pad(t, m.h, m.font)
+            }
+            radius: t.radius
+            bg: .Some(s.bg)
+            color: .Some(s.fg)
+            border_w: s.border_w
+            border: .Some(s.border)
+        }
+        if idle {
+            let _ = move msg
+            // The same box without a message: it can't be clicked or focused.
+            v.row("action", ui.Box { w, h: .Fill, align: .Center, style: v.style(base) }) { mut v =>
+                v.describe(ui.DISABLED, if p.loading { "loading" } else { "" })
+                v.text_box("label", label, w, .Hug, v.style(ui.Style { font: base.font, color: .Some(s.fg) }))
+            }
+        } else {
+            let st = v.style(ui.Style { hover_bg: .Some(s.hover), pressed_bg: .Some(s.pressed), focus_for: id, ..base })
+            v.button_box("action", label, w, .Fill, st, move msg)
+        }
+        if lead || trail {
+            let pad = ui.Insets.xy(m.pad, 0.0)
+            v.row("icons", ui.Box { w: .Fill, h: .Fill, align: .Center, pad }) { mut v =>
+                v.decorative()
+                if p.loading {
+                    ui.kit.spinner(mut v, "spinner", m.icon, s.fg)
+                } else if p.start_icon != "" {
+                    icon(mut v, "start", p.start_icon, m.icon, s.fg)
+                }
+                v.spacer("mid", .Fill, .Fixed { pt: 0.0 })
+                if trail { icon(mut v, "end", p.end_icon, m.icon, s.fg) }
+            }
+        }
+    }
+}
+
+fn icon<Msg>(mut v: ui.View<Msg>, key: str, name: str, side: f32, c: ui.Color) {
+    v.system_symbol(key, name, side, side * 0.86, ui.FACE_MEDIUM, .Color { color: c })
+}
+
+@derive(Copy)
+pub struct IconButtonProps {
+    pub variant: Variant = .Text
+    pub tone: Tone = .Neutral
+    pub size: Size = .Md
+    pub disabled: bool = false
+}
+
+/// A round button with only an icon. `label` is what a screen reader says.
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, symbol: str, move msg: Msg, p: IconButtonProps = IconButtonProps {}) {
+    let m = metrics(p.size)
+    let s = if p.disabled { disabled_skin(t, p.variant) } else { skin(t, p.variant, p.tone) }
+    let side: ui.Sizing = .Fixed { pt: m.h }
+    v.stack(key, ui.Box { w: side, h: side }) { mut v =>
+        let id = v.scope_id().child("action")
+        let base = ui.Style {
+            font: ui.Font.sized(0.0, 0u8)
+            corners: .Circle
+            pad: ui.Insets.zero()
+            bg: .Some(s.bg)
+            border_w: s.border_w
+            border: .Some(s.border)
+        }
+        if p.disabled {
+            let _ = move msg
+            v.col("action", ui.Box { h: .Fill, style: v.style(base) }) { mut v => v.describe(ui.DISABLED, label) }
+        } else {
+            let st = v.style(ui.Style { hover_bg: .Some(s.hover), pressed_bg: .Some(s.pressed), focus_for: id, ..base })
+            v.button_box("action", label, .Fill, .Fill, st, move msg)
+        }
+        v.col("icon", ui.Box { h: .Fill, pad: ui.Insets.all((m.h - m.icon) * 0.5) }) { mut v =>
+            v.decorative()
+            icon(mut v, "symbol", symbol, m.icon, s.fg)
+        }
+    }
+}
