@@ -1,0 +1,176 @@
+namespace sang.tree_tests
+
+@derive(Eq) enum Msg { Act(sang.TreeAct) }
+
+struct App {
+    checks: bool = false
+    at: Option<u64> = .None
+    open: [bool; 8] = [true, false, false, false, false, false, false, false]
+    checked: [bool; 8] = [false; 8]
+}
+
+/// 0 src > (1 ui > (2 a, 3 b), 4 main), 5 locked > 6 secret, 7 readme
+const ITEMS: [sang.TreeItem; 8] = [
+    sang.TreeItem { label: "src" }
+    sang.TreeItem { label: "ui", depth: 1 }
+    sang.TreeItem { label: "a", depth: 2 }
+    sang.TreeItem { label: "b", depth: 2, disabled: true }
+    sang.TreeItem { label: "main", depth: 1 }
+    sang.TreeItem { label: "locked", disabled: true }
+    sang.TreeItem { label: "secret", depth: 1 }
+    sang.TreeItem { label: "readme" }
+]
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = sang.Theme.light()
+    if s.checks {
+        sang.check_tree(mut v, t, "it", ITEMS, |i| s.open[i], |i| s.checked[i], |a| .Act(a))
+    } else {
+        sang.tree(mut v, t, "it", ITEMS, |i| s.open[i], s.at, |a| .Act(a))
+    }
+}
+
+priv fn act(mut s: App, a: sang.TreeAct, mut cmds: ui.Cmds<Msg>) {
+    match a {
+        .Toggle(i) => s.open[i] = !s.open[i]
+        .Pick(i) => if s.checks { sang.tree_flip(ITEMS, i, mut s.checked) } else { s.at = .Some(i) }
+        .Focus(id) => cmds.focus(id)
+    }
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Act(a) => act(mut s, a, mut cmds) }
+    move cmds
+}
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn start(s: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 300.0, 500.0)
+    frame(s, mut w)
+    move w
+}
+
+/// Presses at `x` from the left edge of an entry and lets go `dy` below.
+priv fn press_at(mut s: App, mut w: ui.Scene<Msg>, i: u64, x: f32, dy: f32) {
+    let .Some(r) = w.rect_of(entry(i)) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + x, y: r.y + r.h * 0.5 }, draw, on)
+    if dy != 0.0 { w.input_with(mut s, .Move { x: r.x + x, y: r.y + r.h * 0.5 + dy }, draw, on) }
+    w.input_with(mut s, .Up { x: r.x + x, y: r.y + r.h * 0.5 + dy }, draw, on)
+    frame(s, mut w)
+}
+
+priv fn key(mut s: App, mut w: ui.Scene<Msg>, k: ui.KeyIn) {
+    w.input_with(mut s, .Key { key: k }, draw, on)
+    frame(s, mut w)
+}
+
+priv fn entry(i: u64) -> ui.Id { ui.key("it").index(i).child("item").child("action") }
+
+priv fn shown(w: ui.Scene<Msg>, i: u64) -> bool { w.rect_of(entry(i)) is .Some(_) }
+
+test "the arrow opens and closes an entry, and the rest of it picks" {
+    let s = App {}
+    let w = start(s)
+    assert shown(w, 1) && !shown(w, 2) && shown(w, 4)
+    press_at(mut s, mut w, 1, 34.0, 0.0)
+    assert s.open[1] && s.at is .None && shown(w, 2)
+    press_at(mut s, mut w, 1, 120.0, 0.0)
+    assert s.open[1] && s.at == .Some(1)
+    press_at(mut s, mut w, 0, 14.0, 0.0)
+    assert !s.open[0] && !shown(w, 1) && !shown(w, 2) && shown(w, 7)
+    // No arrow here, so its place picks too.
+    press_at(mut s, mut w, 7, 14.0, 0.0)
+    assert s.at == .Some(7)
+}
+
+test "letting go outside an entry does nothing" {
+    let s = App {}
+    let w = start(s)
+    press_at(mut s, mut w, 0, 120.0, 90.0)
+    press_at(mut s, mut w, 0, 14.0, 90.0)
+    assert s.at is .None && s.open[0]
+}
+
+test "arrow keys move, open, go in, go out and close, past disabled entries" {
+    let s = App {}
+    let w = start(s)
+    w.input_with(mut s, .Focus { id: entry(0) }, draw, on)
+    key(mut s, mut w, .Down)
+    assert w.eph.focus == entry(1)
+    key(mut s, mut w, .Right)
+    assert s.open[1] && w.eph.focus == entry(1)
+    key(mut s, mut w, .Right)
+    assert w.eph.focus == entry(2)
+    key(mut s, mut w, .Down)
+    assert w.eph.focus == entry(4)
+    key(mut s, mut w, .Down)
+    assert w.eph.focus == entry(7)
+    key(mut s, mut w, .Home)
+    assert w.eph.focus == entry(0)
+    key(mut s, mut w, .End)
+    assert w.eph.focus == entry(7)
+    key(mut s, mut w, .Up)
+    key(mut s, mut w, .Up)
+    key(mut s, mut w, .Left)
+    assert w.eph.focus == entry(1) && s.open[1]
+    key(mut s, mut w, .Left)
+    assert !s.open[1]
+    key(mut s, mut w, .Left)
+    assert w.eph.focus == entry(0) && s.at is .None
+    key(mut s, mut w, .Enter)
+    assert s.at == .Some(0)
+}
+
+test "Tab stops once on each entry" {
+    let s = App {}
+    let w = start(s)
+    w.input_with(mut s, .Focus { id: entry(0) }, draw, on)
+    key(mut s, mut w, .Tab)
+    assert w.eph.focus == entry(1)
+    key(mut s, mut w, .Tab)
+    assert w.eph.focus == entry(4)
+}
+
+test "nothing inside a disabled entry can be used" {
+    let s = App {}
+    s.open[5] = true
+    let w = start(s)
+    press_at(mut s, mut w, 6, 120.0, 0.0)
+    press_at(mut s, mut w, 5, 14.0, 0.0)
+    let .Some(n) = w.a11y.node(entry(6)) else { assert false; return }
+    assert s.at is .None && s.open[5] && (n.flags & ui.DISABLED) != 0
+}
+
+test "checking an entry checks what is inside it, but not what is disabled" {
+    let s = App { checks: true }
+    let w = start(s)
+    press_at(mut s, mut w, 0, 120.0, 0.0)
+    assert s.checked[2] && !s.checked[3] && s.checked[4] && !s.checked[7]
+    assert sang.tree_check(ITEMS, 0, |i| s.checked[i]) is .Mixed
+    assert sang.tree_check(ITEMS, 4, |i| s.checked[i]) is .On
+    w.input_with(mut s, .Focus { id: entry(4) }, draw, on)
+    key(mut s, mut w, .Space)
+    assert s.checked[2] && !s.checked[4]
+    press_at(mut s, mut w, 0, 120.0, 0.0)
+    assert s.checked[4]
+    press_at(mut s, mut w, 0, 120.0, 0.0)
+    assert !s.checked[2] && !s.checked[4]
+    assert sang.tree_check(ITEMS, 0, |i| s.checked[i]) is .Off
+}
+
+test "screen readers are told what is open, chosen and checked" {
+    let s = App { at: .Some(4) }
+    let w = start(s)
+    let (.Some(src), .Some(ui_), .Some(main)) = (w.a11y.node(entry(0)), w.a11y.node(entry(1)), w.a11y.node(entry(4))) else { assert false; return }
+    assert (src.flags & ui.EXPANDED) != 0 && (ui_.flags & ui.EXPANDED) == 0 && (main.flags & ui.SELECTED) != 0
+    let c = App { checks: true }
+    c.checked[4] = true
+    let w2 = start(c)
+    let (.Some(a), .Some(b)) = (w2.a11y.node(entry(4)), w2.a11y.node(entry(0))) else { assert false; return }
+    assert (a.flags & ui.CHECKED) != 0 && (b.flags & ui.CHECKED) == 0 && (b.flags & ui.EXPANDED) != 0
+}

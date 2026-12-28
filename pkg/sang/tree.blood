@@ -1,0 +1,230 @@
+/// Trees of entries that open and close.
+namespace sang
+
+/// One entry of a tree. A tree is a flat list in the order it is drawn: what follows an entry with a larger
+/// `depth` lies inside it.
+pub struct TreeItem {
+    pub label: str
+    pub depth: u64 = 0
+    pub icon: str = ""
+    /// Short text on the right, such as a size or a count.
+    pub trailing: str = ""
+    /// Can't be used, and nothing inside it can.
+    pub disabled: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum TreeAct {
+    /// Open or close this entry.
+    Toggle(u64)
+    /// This entry was chosen or, in a `check_tree`, its checkbox was pressed.
+    Pick(u64)
+    /// An arrow key wants the keyboard focus here: call `cmds.focus` with it.
+    Focus(ui.Id)
+}
+
+@derive(Copy)
+pub struct TreeProps {
+    pub tone: Tone = .Primary
+    /// Less space around each entry.
+    pub dense: bool = false
+}
+
+const TREE_INDENT: f32 = 20.0
+const TREE_PAD: f32 = 8.0
+
+/// The index after the last entry inside entry `i`.
+fn tree_end(items: [TreeItem], i: u64) -> u64 {
+    let k = i + 1
+    while k < items.len() && items[k].depth > items[i].depth { k += 1 }
+    k
+}
+
+/// The state of an entry's checkbox. Only entries with nothing inside them count: the others follow from those.
+pub fn tree_check(items: [TreeItem], i: u64, checked: |u64| -> bool) -> Check {
+    let n: u64 = 0
+    let on: u64 = 0
+    for k in i..tree_end(items, i) {
+        if tree_end(items, k) > k + 1 { continue }
+        n += 1
+        if checked(k) { on += 1 }
+    }
+    if on == 0 { .Off } else if on == n { .On } else { .Mixed }
+}
+
+/// Checks everything inside entry `i`, or unchecks it if all of it is checked. Leaves disabled entries as they are.
+pub fn tree_flip(items: [TreeItem], i: u64, mut checked: [bool]) {
+    let leaves: Vec<u64> = []
+    let all = true
+    let k = i
+    let end = tree_end(items, i)
+    while k < end {
+        let after = tree_end(items, k)
+        if items[k].disabled { k = after; continue }
+        if after == k + 1 {
+            leaves.push(k)
+            all = all && checked[k]
+        }
+        k += 1
+    }
+    for x in leaves { checked[x] = !all }
+}
+
+@derive(Copy)
+struct TreeRow {
+    at: u64
+    parent: Option<u64>
+    branch: bool
+    open: bool
+    disabled: bool
+}
+
+/// The entries that aren't inside a closed one.
+fn tree_rows(items: [TreeItem], open: |u64| -> bool) -> Vec<TreeRow> {
+    let rows: Vec<TreeRow> = []
+    // Positions in `rows` of the entries that the current one lies in.
+    let path: Vec<u64> = []
+    let i: u64 = 0
+    while i < items.len() {
+        while path.len() > 0 && items[rows[path[path.len() - 1]].at].depth >= items[i].depth { path.truncate(path.len() - 1) }
+        let up: Option<TreeRow> = if path.len() > 0 { .Some(rows[path[path.len() - 1]]) } else { .None }
+        let end = tree_end(items, i)
+        let branch = end > i + 1
+        let row = TreeRow {
+            at: i, branch, open: branch && open(i)
+            parent: if up is .Some(r) { .Some(r.at) } else { .None }
+            disabled: items[i].disabled || (up is .Some(r) && r.disabled)
+        }
+        path.push(rows.len())
+        rows.push(row)
+        i = if branch && !row.open { end } else { i + 1 }
+    }
+    move rows
+}
+
+/// The nearest entry above or below row `r` that can be used.
+fn tree_near(rows: Vec<TreeRow>, r: u64, up: bool) -> Option<u64> {
+    let k = r
+    loop {
+        if up && k == 0 || !up && k + 1 >= rows.len() { return .None }
+        k = if up { k - 1 } else { k + 1 }
+        if !rows[k].disabled { return .Some(rows[k].at) }
+    }
+}
+
+/// A tree with one chosen entry. It has no background of its own, so put it in a `card` or a `paper`.
+/// The caller owns what is open and what is chosen, and answers `.Focus(id)` with `cmds.focus(id)`.
+/// Up, Down, Home and End move between entries; Right opens one or goes into it; Left closes it or goes out.
+/// Entries are `key/<index>/item/action`; a click on the arrow opens or closes without choosing.
+pub fn tree<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, items: [TreeItem], open: |u64| -> bool, selected: Option<u64>,
+    send: |TreeAct| -> Msg, p: TreeProps = TreeProps {},
+) {
+    let rows = tree_rows(items, open)
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        for r in 0..rows.len() {
+            let at = rows[r].at
+            tree_row(mut v, t, items, rows, r, selected == .Some(at), .None, send, p)
+        }
+    }
+}
+
+/// A tree with a checkbox on each entry; otherwise like `tree`. `checked` is asked only about entries with nothing
+/// inside them. Answer `.Pick(i)` with `tree_flip`.
+pub fn check_tree<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, items: [TreeItem], open: |u64| -> bool, checked: |u64| -> bool,
+    send: |TreeAct| -> Msg, p: TreeProps = TreeProps {},
+) {
+    let rows = tree_rows(items, open)
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        for r in 0..rows.len() {
+            let at = rows[r].at
+            tree_row(mut v, t, items, rows, r, false, .Some(tree_check(items, at, checked)), send, p)
+        }
+    }
+}
+
+fn tree_row<Msg>(
+    mut v: ui.View<Msg>, t: Theme, items: [TreeItem], rows: Vec<TreeRow>, r: u64, on: bool, check: Option<Check>,
+    send: |TreeAct| -> Msg, p: TreeProps,
+) {
+    let row = rows[r]
+    let item = items[row.at]
+    let c = t.tone(p.tone)
+    let main = if on { c.ink } else { t.palette.text }
+    let side = if on { c.ink } else { t.palette.muted }
+    let h: f32 = if p.dense { 30.0 } else { 38.0 }
+    let lead = TREE_PAD + item.depth.to_f32() * TREE_INDENT
+    let whole = v.scope_id()
+    let root = v.style(ui.Style { opacity: if row.disabled { DISABLED_ALPHA } else { 1.0 } })
+    v.col_ix(row.at, ui.Box {}) { mut v =>
+        v.stack("item", ui.Box { min_h: h, style: root }) { mut v =>
+            let id = v.scope_id().child("action")
+            let base = ui.Style {
+                font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: t.radius
+                bg: .Some(if on { c.soft } else { ui.Color.clear() })
+            }
+            let flags = (if row.open { ui.EXPANDED } else { 0u8 }) | (if row.disabled { ui.DISABLED } else { 0u8 })
+                | (if check is .None { ui.SELECTABLE } else { 0u8 }) | (if on { ui.SELECTED } else { 0u8 })
+                | (if check is .Some(.On) { ui.CHECKED } else { 0u8 })
+            let value = if check is .Some(.Mixed) { "mixed" } else { item.trailing.clone() }
+            if row.disabled {
+                v.col("action", ui.Box { h: .Fill, style: v.style(base) }) { mut v => v.describe(flags, item.label) }
+            } else {
+                let st = v.style(ui.Style {
+                    hover_bg: .Some(if on { c.soft_hover } else { tint(t, 0.06) })
+                    pressed_bg: .Some(if on { c.soft_hover } else { tint(t, 0.1) }), ..base
+                })
+                v.button_box("action", item.label, .Fill, .Fill, st, send(.Pick(row.at)))
+                if check is .Some(x) { v.describe_switch(x is .On) }
+                v.describe(flags, value)
+                // One control for the arrow and the entry, or Tab would stop twice on each: `ui` gives everything
+                // that takes clicks a stop. A drag is told where the pointer is; a click isn't.
+                v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+                    let x = e.x - e.rect.x
+                    let y = e.y - e.rect.y
+                    if !(e.kind is .End) || x < 0.0 || y < 0.0 || x > e.rect.w || y > e.rect.h { return .None }
+                    let arrow = row.branch && x < lead + TREE_INDENT
+                    .Some(send(if arrow { .Toggle(row.at) } else { .Pick(row.at) }))
+                })
+                if tree_near(rows, r, true) is .Some(i) { v.on_key(.Up, ui.Mods {}, send(.Focus(tree_id(whole, i)))) }
+                if tree_near(rows, r, false) is .Some(i) { v.on_key(.Down, ui.Mods {}, send(.Focus(tree_id(whole, i)))) }
+                if first_row(rows, false) is .Some(i) { v.on_key(.Home, ui.Mods {}, send(.Focus(tree_id(whole, i)))) }
+                if first_row(rows, true) is .Some(i) { v.on_key(.End, ui.Mods {}, send(.Focus(tree_id(whole, i)))) }
+                if row.branch && !row.open {
+                    v.on_key(.Right, ui.Mods {}, send(.Toggle(row.at)))
+                } else if row.branch && tree_near(rows, r, false) is .Some(i) && i < tree_end(items, row.at) {
+                    v.on_key(.Right, ui.Mods {}, send(.Focus(tree_id(whole, i))))
+                }
+                if row.open {
+                    v.on_key(.Left, ui.Mods {}, send(.Toggle(row.at)))
+                } else if row.parent is .Some(i) {
+                    v.on_key(.Left, ui.Mods {}, send(.Focus(tree_id(whole, i))))
+                }
+            }
+            let y: f32 = if p.dense { 4.0 } else { 7.0 }
+            v.row("content", ui.Box { min_h: h, align: .Center, gap: 8.0, pad: ui.Insets { left: lead, top: y, right: 12.0, bottom: y } }) { mut v =>
+                v.decorative()
+                v.row("arrow", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
+                    if row.branch { icon(mut v, "icon", if row.open { "chevron.down" } else { "chevron.right" }, 12.0, side) }
+                }
+                if check is .Some(x) { check_mark(mut v, t, p.tone, x, id) }
+                if item.icon != "" { icon(mut v, "icon", item.icon, 17.0, side) }
+                let face = if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+                v.text_box("label", item.label, .Fill, .Hug, v.style(ui.Style { font: theme_font(t, 14.0, face, .Left), color: .Some(main) }))
+                if item.trailing != "" { v.text("trailing", item.trailing, v.style(ui.Style { font: theme_font(t, 12.5, ui.FACE_REGULAR, .Right), color: .Some(side) })) }
+            }
+        }
+    }
+}
+
+/// The first or last entry that can be used.
+fn first_row(rows: Vec<TreeRow>, last: bool) -> Option<u64> {
+    for k in 0..rows.len() {
+        let row = rows[if last { rows.len() - 1 - k } else { k }]
+        if !row.disabled { return .Some(row.at) }
+    }
+    .None
+}
+
+fn tree_id(whole: ui.Id, i: u64) -> ui.Id { whole.index(i).child("item").child("action") }

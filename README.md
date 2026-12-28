@@ -63,6 +63,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
 | `data` | `chip`, `chip_action`, `badge`, `avatar`, `table`, `data_table` |
 | `list` | `list` |
+| `tree` | `tree`, `check_tree`, with `tree_check` and `tree_flip` for the checkboxes |
 | `feedback` | `alert`, `dialog`, `dialog_actions`, `snackbar`, `linear_progress`, `circular_progress`, `skeleton` |
 
 ## Known gaps
@@ -79,6 +80,8 @@ as in `ui`: a component draws the value it is given and sends a message.
 - In an open `multi_select`, the first Tab seems to do nothing: it stops at the invisible layer that takes clicks outside.
 - A tooltip shows on hover only, not on keyboard focus, and at once.
 - Calendars and clocks are labelled in English, and dates are shown as ISO dates.
+- `ui` has no tree role, so screen readers hear a `tree` as buttons that are open or closed, without their level.
+- `tree` draws every open entry. Entries can't be dragged or renamed.
 - `table` and `data_table` draw every row and hold only text. Use pages for long data.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.

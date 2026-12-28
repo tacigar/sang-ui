@@ -30,7 +30,7 @@ const PEOPLE: [[str; 3]; 4] = [
 pub enum Msg {
     Page(u64), Accent(u64), Dark, Hit, Load
     ToggleSkills, Skill(u64), Seats(str), Weight(str), Notes(sang.AreaEdit), Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
-    Letter(u64), Folder(u64), Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
+    File(sang.TreeAct), Access(sang.TreeAct), Letter(u64), Folder(u64), Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
     Dialog(bool), Snack(bool), Drawer(bool)
     View(u64), City(str), CityPopup(sang.Popup), CityPick(u64)
     EndPopup(sang.TimePopup), End(std.time.TimeOfDay)
@@ -64,6 +64,10 @@ pub struct State {
     pub filter: bool = true
     pub folder: u64 = 0
     pub letter: u64 = 1
+    pub file: Option<u64> = .Some(3)
+    pub files_open: [bool; 9] = [true, true, false, false, false, false, false, false, false]
+    pub access: [bool; 8] = [false, true, true, false, false, true, false, false]
+    pub access_open: [bool; 8] = [true, false, false, false, true, false, false, false]
     pub order: Option<sang.Sort> = .None
     /// Indices into `PEOPLE`, as shown.
     pub shown: Vec<u64> = [0, 1, 2, 3]
@@ -252,6 +256,45 @@ fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     }
 }
 
+const FILES: [sang.TreeItem; 9] = [
+    sang.TreeItem { label: "sang-ui", icon: "folder" }
+    sang.TreeItem { label: "pkg", icon: "folder", depth: 1 }
+    sang.TreeItem { label: "button.blood", icon: "doc", depth: 2, trailing: "6 KB" }
+    sang.TreeItem { label: "tree.blood", icon: "doc", depth: 2, trailing: "11 KB" }
+    sang.TreeItem { label: "examples", icon: "folder", depth: 1 }
+    sang.TreeItem { label: "main.blood", icon: "doc", depth: 2, trailing: "24 KB" }
+    sang.TreeItem { label: "build", icon: "folder", depth: 1, disabled: true }
+    sang.TreeItem { label: "gallery", icon: "doc", depth: 2 }
+    sang.TreeItem { label: "README.md", icon: "doc", depth: 1, trailing: "5 KB" }
+]
+
+const ACCESS: [sang.TreeItem; 8] = [
+    sang.TreeItem { label: "Projects" }
+    sang.TreeItem { label: "Read", depth: 1 }
+    sang.TreeItem { label: "Write", depth: 1 }
+    sang.TreeItem { label: "Delete", depth: 1 }
+    sang.TreeItem { label: "Team" }
+    sang.TreeItem { label: "See members", depth: 1 }
+    sang.TreeItem { label: "Invite members", depth: 1 }
+    sang.TreeItem { label: "Change the owner", depth: 1, disabled: true }
+]
+
+fn on_file(mut s: State, a: sang.TreeAct, mut cmds: ui.Cmds<Msg>) {
+    match a {
+        .Toggle(i) => s.files_open[i] = !s.files_open[i]
+        .Pick(i) => s.file = .Some(i)
+        .Focus(id) => cmds.focus(id)
+    }
+}
+
+fn on_access(mut s: State, a: sang.TreeAct, mut cmds: ui.Cmds<Msg>) {
+    match a {
+        .Toggle(i) => s.access_open[i] = !s.access_open[i]
+        .Pick(i) => sang.tree_flip(ACCESS, i, mut s.access)
+        .Focus(id) => cmds.focus(id)
+    }
+}
+
 fn lists(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     let folders: [sang.ListItem; 6] = [
         sang.ListItem { label: "Inbox", icon: "tray", trailing: "12", section: "Mailboxes" }
@@ -273,6 +316,14 @@ fn lists(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
         }
         sang.card(mut v, t, "letters", "Inbox", "", .{ pad: 14.0 }) { mut v =>
             sang.list(mut v, t, "list", letters, |i| .Letter(i), selected: .Some(s.letter), dividers: true)
+        }
+    }
+    v.row("trees", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "files", "Files", "", .{ pad: 14.0 }) { mut v =>
+            sang.tree(mut v, t, "tree", FILES, |i| s.files_open[i], s.file, |a| .File(a), dense: true)
+        }
+        sang.card(mut v, t, "access", "Access", "", .{ pad: 14.0 }) { mut v =>
+            sang.check_tree(mut v, t, "tree", ACCESS, |i| s.access_open[i], |i| s.access[i], |a| .Access(a), dense: true)
         }
     }
 }
@@ -404,6 +455,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Seats(x) => s.seats = move x
         .Weight(x) => s.weight = move x
         .Notes(e) => s.notes.apply(move e)
+        .File(a) => on_file(mut s, a, mut cmds)
+        .Access(a) => on_access(mut s, a, mut cmds)
         .Folder(i) => s.folder = i
         .Letter(i) => s.letter = i
         .Sort(x) => { s.order = .Some(x); sort_people(mut s.shown, x) }
