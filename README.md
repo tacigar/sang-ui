@@ -7,6 +7,7 @@ early experimental stage.
 | | |
 |---|---|
 | ![Buttons](docs/buttons.png) | ![Inputs](docs/inputs.png) |
+| ![Pickers](docs/pickers.png) | ![Overlays, dark](docs/overlays-dark.png) |
 | ![Data, dark with a teal accent](docs/data-dark.png) | ![Feedback, dark](docs/feedback-dark.png) |
 
 `ui.kit`, the official set of controls, has two fixed themes. `sang` adds:
@@ -15,7 +16,8 @@ early experimental stage.
   out from one colour per tone, and text keeps a contrast of at least 4.5:1 whatever colour you choose.
 - **The same options everywhere.** `variant`, `tone`, `size` and `disabled` mean the same on every component that has
   them, and you only write the ones you change.
-- **More components**, such as steppers, pagination, breadcrumbs, tables, form fields with errors, and an app bar.
+- **More components**, such as a date field, autocomplete, steppers, pagination, breadcrumbs, tables, form fields with
+  errors, and an app bar.
 
 ## Try it
 
@@ -51,6 +53,8 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `theme` | `Theme`, `text` |
 | `button` | `button`, `icon_button` |
 | `input` | `text_field`, `select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
+| `date` | `date_field`, `calendar` |
+| `popup` | `menu`, `autocomplete`, `toggle_group`, `tooltip`, `drawer` |
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
 | `data` | `chip`, `chip_action`, `badge`, `avatar`, `table` |
@@ -60,7 +64,12 @@ as in `ui`: a component draws the value it is given and sends a message.
 
 - Icon names are SF Symbols, which only macOS has. Other systems need a mapping.
 - An empty text field shows its label as the hint. `ui` has one string for both, so there is no separate placeholder.
-- An open `select` closes with Escape or its trigger, not with a click elsewhere, and has no arrow keys yet.
+- Menus, dropdowns, calendars and tooltips always open downwards, even at the bottom of the window. `ui` doesn't tell a
+  component where it is.
+- A click outside an open menu, dropdown or calendar closes it only within the same scroll area. A click elsewhere, such
+  as on a sidebar, does its own work and leaves it open.
+- A tooltip shows on hover only, not on keyboard focus, and at once.
+- Calendars show English names and ISO dates.
 - `table` draws every row and holds only text. Use pages for long data.
-- If you pass a component's `body` on through a second closure that also uses the theme, the borrow checker may refuse it
-  (`view_escapes`). `card` in `surface.blood` shows the way around.
+- If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
+  (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.
