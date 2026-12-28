@@ -444,7 +444,7 @@ fn snap(s: State, path: str, hover: bool) -> u8 needs { ui.WindowHost } {
         let kind = scene.step_host_with(s, mut sh, draw)
         let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame())
         if hover {
-            let tips = ui.key("root").child("app").child("main").child("page:6").child("tips")
+            let tips = ui.key("root").child("app").child("main").child("page:7").child("tips")
             if scene.rect_of(tips.child("row").child("share")) is .Some(r) {
                 scene.input_with(mut s.clone(), .Move { x: r.x + 10.0, y: r.y + 10.0 }, draw, on)
             }
