@@ -1,0 +1,138 @@
+/// A month calendar and a date field.
+namespace sang
+
+priv const MONTHS: [str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October"
+    "November", "December",
+]
+priv const WEEKDAYS: [str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+
+/// The state of a date field, owned by the caller. `cursor` is the day that the arrow keys have
+/// reached, and its month is the one on show.
+@derive(Copy, Eq)
+pub struct DatePopup {
+    pub open: bool = false
+    pub cursor: std.time.Date
+}
+
+pub struct DateProps {
+    pub helper: str = ""
+    pub error: str = ""
+    pub tone: Tone = .Primary
+    /// Drawn with a ring. The library doesn't read the clock.
+    pub today: Option<std.time.Date> = .None
+    pub sunday_first: bool = false
+    /// The first and last days that can be picked.
+    pub min: Option<std.time.Date> = .None
+    pub max: Option<std.time.Date> = .None
+}
+
+fn DateProps.allows(p: DateProps, d: std.time.Date) -> bool {
+    if p.min is .Some(a) && d < a { return false }
+    if p.max is .Some(b) && d > b { return false }
+    true
+}
+
+/// The day in the top left corner of the six weeks that show `month`.
+pub fn calendar_start(month: std.time.Date, sunday_first: bool) -> std.time.Date {
+    let first = std.time.add_days(month, 1 - month.day.to_i64())
+    let monday_based: i64 = match std.time.weekday(first) {
+        .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6
+    }
+    std.time.add_days(first, 0 - (if sunday_first { (monday_based + 1) % 7 } else { monday_based }))
+}
+
+/// The month around `cursor`. `show` receives the new cursor when the month changes, and `pick` the
+/// chosen day. Days are `key/<week>/<weekday>/day`, both from 0.
+pub fn calendar<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, cursor: std.time.Date, selected: Option<std.time.Date>,
+    show: |std.time.Date| -> Msg, pick: |std.time.Date| -> Msg, p: DateProps = DateProps {},
+) {
+    let c = t.tone(p.tone)
+    v.col(key, ui.Box { w: .Fixed { pt: 7.0 * 36.0 }, gap: 2.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+            text(mut v, t, "month", "${MONTHS[cursor.month.to_u64() - 1]} ${cursor.year}", variant: .Title, fill: true)
+            v.describe_live_polite()
+            icon_button(mut v, t, "prev", "Previous month", "chevron.left", show(std.time.add_months(cursor, -1)), size: .Sm)
+            icon_button(mut v, t, "next", "Next month", "chevron.right", show(std.time.add_months(cursor, 1)), size: .Sm)
+        }
+        v.row("names", ui.Box {}) { mut v =>
+            for i in 0..7u64 {
+                let name = v.style(ui.Style { font: theme_font(t, 11.5, ui.FACE_MEDIUM, .Center), color: .Some(t.palette.muted) })
+                v.text_box("w:${i}", WEEKDAYS[if p.sunday_first { (i + 6) % 7 } else { i }], .Fill, .Hug, name)
+            }
+        }
+        let start = calendar_start(cursor, p.sunday_first)
+        for week in 0..6u64 {
+            v.row_ix(week, ui.Box {}) { mut v =>
+                for i in 0..7u64 {
+                    let day = std.time.add_days(start, (week * 7 + i).to_i64())
+                    let inside = day.month == cursor.month
+                    let on = selected == .Some(day)
+                    let ok = p.allows(day)
+                    let ring = p.today == .Some(day) && !on
+                    let ink = if on { c.on } else if inside { t.palette.text } else { t.palette.muted }
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: 36.0 }, pad: ui.Insets.all(1.0) }) { mut v =>
+                        let base = ui.Style {
+                            font: theme_font(t, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+                            corners: .Circle
+                            pad: ui.Insets.xy(0.0, line_pad(t, 34.0, 13.0))
+                            bg: .Some(if on { c.main } else if day == cursor { tint(t, 0.1) } else { ui.Color.clear() })
+                            color: .Some(ink)
+                            border_w: if ring { 1.5 } else { 0.0 }
+                            border: .Some(c.main)
+                            opacity: if !ok { 0.35 } else if inside { 1.0 } else { 0.7 }
+                        }
+                        if ok {
+                            let st = v.style(ui.Style { hover_bg: .Some(if on { c.hover } else { c.soft }), focus_for: v.scope_id().child("day"), ..base })
+                            v.button_box("day", "${day.day.to_u64()}", .Fill, .Fixed { pt: 34.0 }, st, pick(day))
+                            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, std.time.format_date(day))
+                        } else {
+                            v.text_box("day", "${day.day.to_u64()}", .Fill, .Fixed { pt: 34.0 }, v.style(base))
+                            v.describe(ui.DISABLED, std.time.format_date(day))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A field that opens a calendar. Store the state that `send` gives you; on a pick, store the date
+/// and set `open` to false. While open, the arrow keys move by a day or a week, Page Up and Page Down
+/// by a month, Enter picks and Escape closes. The trigger is `key/trigger/action`.
+pub fn date_field<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, label: str, selected: Option<std.time.Date>, state: DatePopup,
+    send: |DatePopup| -> Msg, pick: |std.time.Date| -> Msg, p: DateProps = DateProps {},
+) {
+    let bad = p.error != ""
+    let at = state.cursor
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, false)
+        v.stack("trigger", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
+            let st = v.style(field_style(t, p.tone, selected is .None, bad, state.open, 34.0, v.scope_id().child("action")))
+            // Opens on the chosen day.
+            let flip = send(DatePopup { open: !state.open, cursor: if selected is .Some(d) && !state.open { d } else { at } })
+            let shown = match selected { .Some(d) => std.time.format_date(d), .None => "Choose a date" }
+            v.button_box("action", shown, .Fill, .Fill, st, move flip)
+            v.describe(if state.open { ui.EXPANDED } else { 0u8 }, label)
+            field_icon(mut v, t, "calendar")
+        }
+        if state.open {
+            v.key(.Left, ui.Mods {}, send(DatePopup { open: true, cursor: std.time.add_days(at, -1) }))
+            v.key(.Right, ui.Mods {}, send(DatePopup { open: true, cursor: std.time.add_days(at, 1) }))
+            v.key(.Up, ui.Mods {}, send(DatePopup { open: true, cursor: std.time.add_days(at, -7) }))
+            v.key(.Down, ui.Mods {}, send(DatePopup { open: true, cursor: std.time.add_days(at, 7) }))
+            v.key(.PageUp, ui.Mods {}, send(DatePopup { open: true, cursor: std.time.add_months(at, -1) }))
+            v.key(.PageDown, ui.Mods {}, send(DatePopup { open: true, cursor: std.time.add_months(at, 1) }))
+            v.key(.Escape, ui.Mods {}, send(DatePopup { open: false, cursor: at }))
+            v.key(.Tab, ui.Mods {}, send(DatePopup { open: false, cursor: at }))
+            // On a day out of range Enter does nothing. Left unbound, it would press the trigger and close.
+            v.key(.Enter, ui.Mods {}, if p.allows(at) { pick(at) } else { send(state) })
+            let panel = popup(mut v, t, .{ w: .Hug }, send(DatePopup { open: false, cursor: at }))
+            calendar(mut v, t, "calendar", at, selected, |d| send(DatePopup { open: true, cursor: d }), pick, p)
+            popup_end(mut v, move panel)
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}
