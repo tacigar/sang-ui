@@ -34,7 +34,8 @@ fn popup<Msg>(mut v: ui.View<Msg>, t: Theme, p: PanelSpec, move close: Msg) -> (
         radius: t.radius, bg: .Some(t.palette.paper)
         border_w: 1.0, border: .Some(t.palette.divider)
         shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.22
-        overlay: true, blocks_input: false, fade_enter: true
+        // Takes clicks on its gaps and disabled entries, which would otherwise reach the layer below.
+        overlay: true, blocks_input: true, fade_enter: true
     })
     let panel = v.open_col("panel", ui.Box { w: p.w, gap: 2.0, pad: ui.Insets.all(5.0), style: st })
     (move anchor, move panel)

@@ -160,9 +160,7 @@ test "a menu ignores a click on a disabled entry and takes one on an enabled ent
     let w = start(mut s)
     let panel = it().child("popup").child("panel")
     click(mut s, mut w, panel.index(1).child("item"))
-    assert s.item is .None
-    s.menu = sang.Popup.shown()
-    frame(mut s, mut w)
+    assert s.item is .None && s.menu.open
     click(mut s, mut w, panel.index(2).child("item"))
     assert s.item == .Some(2)
 }
@@ -218,6 +216,9 @@ test "a date field moves by day, week and month, and refuses days out of range" 
     assert std.time.format_date(d) == "2026-12-05" && !s.calendar.open
 
     click(mut s, mut w, it().child("trigger").child("action"))
+    // The month's name isn't a control: a click there does nothing.
+    click(mut s, mut w, it().child("popup").child("panel").child("calendar").child("head").child("month"))
+    assert s.calendar.open
     // December 2026 starts on a Tuesday, so the first row is 30 November to 6 December.
     click(mut s, mut w, it().child("popup").child("panel").child("calendar").index(0).index(1).child("day"))
     let .Some(e) = s.date else { assert false; return }
