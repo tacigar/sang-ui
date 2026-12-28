@@ -228,13 +228,34 @@ pub fn matching(options: [str], query: str, limit: u64) -> Vec<u64> {
     out
 }
 
-/// A text field that suggests options. `input` receives the typed text: store it, and open the popup
+pub struct AutocompleteProps {
+    pub helper: str = ""
+    /// Non-empty: replaces `helper` and turns the field red.
+    pub error: str = ""
+    pub tone: Tone = .Primary
+    pub required: bool = false
+    /// Any text will do, so don't say that nothing matches.
+    pub free: bool = false
+    /// The options are on their way.
+    pub loading: bool = false
+}
+
+/// What a list of `n` suggestions says besides them.
+fn popup_note(n: u64, free: bool, loading: bool) -> str {
+    if loading { "Loading…" } else if n == 0 && !free { "No matches" } else { "" }
+}
+
+fn popup_line<Msg>(mut v: ui.View<Msg>, t: Theme, note: str) {
+    v.row("none", ui.Box { pad: ui.Insets.xy(9.0, 8.0) }) { mut v => text(mut v, t, "text", note, ink: .Muted) }
+}
+
+/// A text field that suggests options. For any number of them, see `multi_autocomplete`. `input` receives the typed text: store it, and open the popup
 /// with `Popup.shown()`. `pick` receives an index into `options`: store that option as the text, and
 /// close it with `Popup {}`. Up and Down move, Enter picks, Escape or Tab closes.
 /// The field is `key/input`; suggestions are `key/popup/panel/<option index>/item`.
 pub fn autocomplete<Msg>(
     mut v: ui.View<Msg>, t: Theme, key: str, label: str, query: str, options: [str], state: Popup,
-    input: |move str| -> Msg, send: |Popup| -> Msg, pick: |u64| -> Msg, p: FieldProps = FieldProps {},
+    input: |move str| -> Msg, send: |Popup| -> Msg, pick: |u64| -> Msg, p: AutocompleteProps = AutocompleteProps {},
 ) {
     let bad = p.error != ""
     let found = matching(options, query, 7)
@@ -255,15 +276,16 @@ pub fn autocomplete<Msg>(
         if state.open {
             v.key(.Escape, ui.Mods {}, send(Popup {}))
             v.key(.Tab, ui.Mods {}, send(Popup {}))
-            let panel = popup(mut v, t, .{}, send(Popup {}))
-            if n == 0 {
-                v.row("none", ui.Box { pad: ui.Insets.xy(9.0, 8.0) }) { mut v => text(mut v, t, "text", "No matches", ink: .Muted) }
+            let note = popup_note(n, p.free, p.loading)
+            if n > 0 || note != "" {
+                let panel = popup(mut v, t, .{}, send(Popup {}))
+                if note != "" { popup_line(mut v, t, note) }
+                for i in 0..n {
+                    let ix = found[i]
+                    v.row_ix(ix, ui.Box {}) { mut v => option_row(mut v, t, p.tone, options[ix], false, state.at == .Some(i), pick(ix)) }
+                }
+                popup_end(mut v, move panel)
             }
-            for i in 0..n {
-                let ix = found[i]
-                v.row_ix(ix, ui.Box {}) { mut v => option_row(mut v, t, p.tone, options[ix], false, state.at == .Some(i), pick(ix)) }
-            }
-            popup_end(mut v, move panel)
         }
         field_note(mut v, t, p.helper, p.error)
     }
