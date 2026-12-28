@@ -1,0 +1,187 @@
+/// A clock and a time field.
+namespace sang
+
+priv const DAY_MINUTES: u64 = 1440
+priv const HALVES: [str; 2] = ["AM", "PM"]
+
+/// The state of a time field, owned by the caller. `cursor` is the time on show, not yet chosen.
+@derive(Copy, Eq)
+pub struct TimePopup {
+    pub open: bool = false
+    pub cursor: std.time.TimeOfDay
+}
+
+/// A closed popup that opens at `minutes` after midnight.
+pub fn TimePopup.starting(minutes: u64) -> TimePopup { TimePopup { cursor: time_at(minutes) } }
+
+pub struct TimeProps {
+    pub helper: str = ""
+    pub error: str = ""
+    pub tone: Tone = .Primary
+    /// Show hours as 1 to 12 with AM and PM.
+    pub twelve_hour: bool = false
+    /// Minutes that Left and Right move by. The clock never shows minutes closer together than 5.
+    pub step: u64 = 5
+    /// The first and last times that can be picked.
+    pub min: Option<std.time.TimeOfDay> = .None
+    pub max: Option<std.time.TimeOfDay> = .None
+}
+
+fn TimeProps.allows(p: TimeProps, m: u64) -> bool { m >= p.first() && m <= p.last() }
+
+priv fn TimeProps.first(p: TimeProps) -> u64 { match p.min { .Some(x) => minutes_of(x), .None => 0 } }
+priv fn TimeProps.last(p: TimeProps) -> u64 { match p.max { .Some(x) => minutes_of(x), .None => DAY_MINUTES - 1 } }
+
+/// The time `minutes` after midnight, going round after a day.
+pub fn time_at(minutes: u64) -> std.time.TimeOfDay {
+    let m = minutes % DAY_MINUTES
+    std.time.TimeOfDay {
+        hour: std.time.Hour((m / 60).to_u8()), minute: std.time.Minute((m % 60).to_u8())
+        second: std.time.Second(0u8), nano: std.time.Nano(0u32)
+    }
+}
+
+/// Whole minutes since midnight.
+pub fn minutes_of(x: std.time.TimeOfDay) -> u64 { x.hour.to_u64() * 60 + x.minute.to_u64() }
+
+/// `14:05`, or `2:05 PM` with `twelve_hour`.
+pub fn time_text(x: std.time.TimeOfDay, twelve_hour: bool) -> str {
+    let h = x.hour.to_u64()
+    let m = two_digits(x.minute.to_u64())
+    if twelve_hour { "${(h + 11) % 12 + 1}:${m} ${HALVES[h / 12]}" } else { "${two_digits(h)}:${m}" }
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// The next multiple of `step` minutes after `m`, or before it with `back`, going round at midnight.
+fn step_time(m: u64, step: u64, back: bool) -> u64 {
+    let s = std.num.clamp<u64>(step, 1, 60)
+    if !back {
+        let next = (m / s + 1) * s
+        if next >= DAY_MINUTES { 0 } else { next }
+    } else if m == 0 { (DAY_MINUTES - 1) / s * s } else { (m - 1) / s * s }
+}
+
+/// Hours, minutes and an OK button. `show` receives the new cursor, and `pick` the time chosen with a
+/// minute or OK. Cells are `key/hours/<row>/<column>/cell` and `key/minutes/<row>/<column>/cell`, six
+/// to a row.
+pub fn clock<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, cursor: std.time.TimeOfDay,
+    show: |std.time.TimeOfDay| -> Msg, pick: |std.time.TimeOfDay| -> Msg, p: TimeProps = TimeProps {},
+) {
+    let at = minutes_of(cursor)
+    let hour = at / 60
+    let half = hour / 12
+    let outer = v.open_col(key, ui.Box { w: .Fixed { pt: 6.0 * 38.0 }, gap: 4.0 })
+    defer v.end(move outer)
+    let head = v.open_row("head", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    text(mut v, t, "time", time_text(cursor, p.twelve_hour), variant: .Title, fill: true)
+    v.describe_live_polite()
+    if p.twelve_hour {
+        // Not a `toggle_group`: its closure would make the borrow checker think that the view keeps `p`.
+        v.row("half", ui.Box { w: .Hug }) { mut v =>
+            for i in 0..2u64 {
+                v.col_ix(i, ui.Box { w: .Fixed { pt: 38.0 }, pad: ui.Insets.all(1.0) }) { mut v =>
+                    time_cell(mut v, t, .Neutral, HALVES[i], HALVES[i], i == half, true, show(time_at(p.nearest(at % 720 + i * 720))))
+                }
+            }
+        }
+    }
+    button(mut v, t, "ok", "OK", pick(cursor), size: .Sm, tone: p.tone, disabled: !p.allows(at))
+    v.end(move head)
+    text(mut v, t, "hours_name", "Hour", variant: .Caption, ink: .Muted)
+    v.col("hours", ui.Box {}) { mut v =>
+        for row in 0..(if p.twelve_hour { 2u64 } else { 4u64 }) {
+            v.row_ix(row, ui.Box {}) { mut v =>
+                for i in 0..6u64 {
+                    let n = row * 6 + i
+                    let h = if p.twelve_hour { half * 12 + n } else { n }
+                    let label = if p.twelve_hour { "${(n + 11) % 12 + 1}" } else { two_digits(h) }
+                    let ok = h * 60 + 59 >= p.first() && h * 60 <= p.last()
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: 38.0 }, pad: ui.Insets.all(1.0) }) { mut v =>
+                        time_cell(mut v, t, p.tone, label, "${label} hours", h == hour, ok, show(time_at(p.nearest(h * 60 + at % 60))))
+                    }
+                }
+            }
+        }
+    }
+    text(mut v, t, "minutes_name", "Minute", variant: .Caption, ink: .Muted)
+    let step = std.num.clamp<u64>(p.step, 5, 60)
+    let count = (60 + step - 1) / step
+    v.col("minutes", ui.Box {}) { mut v =>
+        for row in 0..((count + 5) / 6) {
+            v.row_ix(row, ui.Box {}) { mut v =>
+                for i in 0..std.num.min<u64>(6, count - row * 6) {
+                    let m = (row * 6 + i) * step
+                    let label = two_digits(m)
+                    let full = hour * 60 + m
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: 38.0 }, pad: ui.Insets.all(1.0) }) { mut v =>
+                        time_cell(mut v, t, p.tone, label, "${label} minutes", full == at, p.allows(full), pick(time_at(full)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `m`, or the nearest time that can be picked.
+priv fn TimeProps.nearest(p: TimeProps, m: u64) -> u64 { std.num.min<u64>(std.num.max<u64>(m, p.first()), p.last()) }
+
+priv fn time_cell<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, name: str, on: bool, ok: bool, move msg: Msg) {
+    let c = t.tone(tone)
+    let base = ui.Style {
+        font: theme_font(t, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+        radius: t.radius * 0.75
+        pad: ui.Insets.xy(0.0, line_pad(t, 30.0, 13.0))
+        bg: .Some(if on && ok { c.main } else { ui.Color.clear() })
+        color: .Some(if on && ok { c.on } else { t.palette.text })
+        opacity: if ok { 1.0 } else { 0.35 }
+    }
+    if ok {
+        let st = v.style(ui.Style { hover_bg: .Some(if on { c.hover } else { c.soft }), focus_for: v.scope_id().child("cell"), ..base })
+        v.button_box("cell", label, .Fill, .Fixed { pt: 30.0 }, st, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+    } else {
+        let _ = move msg
+        v.text_box("cell", label, .Fill, .Fixed { pt: 30.0 }, v.style(base))
+        v.describe(ui.DISABLED, name)
+    }
+}
+
+/// A field that opens a clock. Store the state that `send` gives you; on a pick, store the time and
+/// set `open` to false. An hour stays open for the minutes; a minute or OK picks. While open, Up and
+/// Down move an hour later and earlier, Right and Left a step of minutes, Enter picks and Escape
+/// closes. The trigger is `key/trigger/action`.
+pub fn time_field<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, label: str, selected: Option<std.time.TimeOfDay>, state: TimePopup,
+    send: |TimePopup| -> Msg, pick: |std.time.TimeOfDay| -> Msg, p: TimeProps = TimeProps {},
+) {
+    let bad = p.error != ""
+    let at = minutes_of(state.cursor)
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, false)
+        v.stack("trigger", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
+            let st = v.style(field_style(t, p.tone, selected is .None, bad, state.open, 34.0, v.scope_id().child("action")))
+            // Opens on the chosen time.
+            let flip = send(TimePopup { open: !state.open, cursor: if selected is .Some(x) && !state.open { x } else { state.cursor } })
+            let shown = match selected { .Some(x) => time_text(x, p.twelve_hour), .None => "Choose a time" }
+            v.button_box("action", shown, .Fill, .Fill, st, move flip)
+            v.describe(if state.open { ui.EXPANDED } else { 0u8 }, label)
+            field_icon(mut v, t, "clock")
+        }
+        if state.open {
+            v.key(.Up, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(at + 60) }))
+            v.key(.Down, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(at + DAY_MINUTES - 60) }))
+            v.key(.Right, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(step_time(at, p.step, false)) }))
+            v.key(.Left, ui.Mods {}, send(TimePopup { open: true, cursor: time_at(step_time(at, p.step, true)) }))
+            v.key(.Escape, ui.Mods {}, send(TimePopup { open: false, cursor: state.cursor }))
+            v.key(.Tab, ui.Mods {}, send(TimePopup { open: false, cursor: state.cursor }))
+            // On a time out of range Enter does nothing. Left unbound, it would press the trigger and close.
+            v.key(.Enter, ui.Mods {}, if p.allows(at) { pick(state.cursor) } else { send(state) })
+            let panel = popup(mut v, t, .{ w: .Hug }, send(TimePopup { open: false, cursor: state.cursor }))
+            clock(mut v, t, "clock", state.cursor, |x| send(TimePopup { open: true, cursor: x }), pick, p)
+            popup_end(mut v, move panel)
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}

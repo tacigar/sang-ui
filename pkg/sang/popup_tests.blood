@@ -7,7 +7,7 @@ const DAY: std.time.Date = std.time.Date { year: 2026, month: 12, day: 28 }
 @derive(Eq) enum Msg {
     Menu(sang.Popup), Item(u64), Drawer(bool), View(u64), Hit
     Text(str), Popup(sang.Popup), City(u64)
-    Calendar(sang.DatePopup), Date(std.time.Date), Toggle, Role(u64)
+    Calendar(sang.DatePopup), Date(std.time.Date), Clock(sang.TimePopup), Time(std.time.TimeOfDay), Toggle, Role(u64)
 }
 
 struct App {
@@ -22,6 +22,8 @@ struct App {
     city: Option<u64> = .None
     calendar: sang.DatePopup = sang.DatePopup { cursor: DAY }
     date: Option<std.time.Date> = .None
+    clock: sang.TimePopup = sang.TimePopup.starting(600)
+    time: Option<std.time.TimeOfDay> = .None
     open: bool = false
     role: Option<u64> = .None
     hits: u64 = 0
@@ -50,6 +52,8 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
             if s.show == "menu" { sang.menu(mut v, t, "it", "Actions", items(), s.menu, |p| .Menu(p), |i| .Item(i)) }
             if s.show == "city" { sang.autocomplete(mut v, t, "it", "City", s.text, CITIES, s.popup, |move x| .Text(move x), |p| .Popup(p), |i| .City(i)) }
             if s.show == "date" { sang.date_field(mut v, t, "it", "Date", s.date, s.calendar, |p| .Calendar(p), |d| .Date(d), max: .Some(std.time.add_days(DAY, 3))) }
+            if s.show == "time" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), min: .Some(sang.time_at(9 * 60 + 30)), max: .Some(sang.time_at(17 * 60))) }
+            if s.show == "time12" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), twelve_hour: true, step: 15) }
             if s.show == "select" { sang.select(mut v, t, "it", "Role", VIEWS, s.role, s.open, .Toggle, |i| .Role(i)) }
             if s.show == "view" { sang.toggle_group(mut v, t, "it", VIEWS, s.view, |i| .View(i)) }
             if s.show == "tip" {
@@ -78,6 +82,8 @@ priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .City(i) => { s.city = .Some(i); s.text = CITIES[i].clone(); s.popup = sang.Popup {} }
         .Calendar(p) => s.calendar = p
         .Date(d) => { s.date = .Some(d); s.calendar = sang.DatePopup { cursor: d } }
+        .Clock(p) => s.clock = p
+        .Time(x) => { s.time = .Some(x); s.clock = sang.TimePopup { cursor: x } }
         .Toggle => s.open = !s.open
         .Role(i) => { s.role = .Some(i); s.open = false }
     }
@@ -295,4 +301,66 @@ test "a drawer keeps clicks inside and closes from outside, its cross or Escape"
     frame(mut s, mut w)
     click(mut s, mut w, ui.key("root").child("drawer").child("backdrop"))
     assert !s.drawer && s.hits == 1
+}
+
+priv fn cell(part: str, row: u64, col: u64) -> ui.Id {
+    it().child("popup").child("panel").child("clock").child(part).index(row).index(col).child("cell")
+}
+
+test "a time field stays open for an hour, picks with a minute and keeps to its range" {
+    let s = App { show: "time" }
+    let w = start(mut s)
+    let trigger = it().child("trigger").child("action")
+    click(mut s, mut w, trigger)
+    click(mut s, mut w, cell("hours", 2, 2))
+    assert s.clock.open && s.time is .None && sang.minutes_of(s.clock.cursor) == 14 * 60
+    click(mut s, mut w, cell("minutes", 1, 0))
+    assert !s.clock.open && s.time == .Some(sang.time_at(14 * 60 + 30))
+
+    click(mut s, mut w, trigger)
+    // 08 has no time in range. 09 has some, so it goes to the first of them.
+    click(mut s, mut w, it().child("popup").child("panel").child("clock").child("hours").index(1).index(2))
+    assert s.clock.open
+    assert sang.minutes_of(s.clock.cursor) == 14 * 60 + 30
+    s.clock.cursor = sang.time_at(10 * 60)
+    frame(mut s, mut w)
+    click(mut s, mut w, cell("hours", 1, 3))
+    assert sang.minutes_of(s.clock.cursor) == 9 * 60 + 30
+    click(mut s, mut w, it().child("popup").child("panel").child("clock").child("head").child("ok").child("action"))
+    assert s.time == .Some(sang.time_at(9 * 60 + 30)) && !s.clock.open
+}
+
+test "a time field moves by hour and by step, and Enter ignores a time out of range" {
+    let s = App { show: "time" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Enter)
+    assert s.clock.open && s.time is .None && sang.minutes_of(s.clock.cursor) == 9 * 60
+    press(mut s, mut w, .Up)
+    press(mut s, mut w, .Right)
+    press(mut s, mut w, .Right)
+    press(mut s, mut w, .Left)
+    press(mut s, mut w, .Enter)
+    assert s.time == .Some(sang.time_at(10 * 60 + 5)) && !s.clock.open
+}
+
+test "a 12-hour clock switches between AM and PM" {
+    let s = App { show: "time12" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    let head = it().child("popup").child("panel").child("clock").child("head")
+    click(mut s, mut w, head.child("half").index(1).child("cell"))
+    assert sang.minutes_of(s.clock.cursor) == 22 * 60
+    // The first cell is 12, which is noon in the afternoon half.
+    click(mut s, mut w, cell("hours", 0, 0))
+    click(mut s, mut w, cell("minutes", 0, 3))
+    assert s.time == .Some(sang.time_at(12 * 60 + 45))
+}
+
+test "times read correctly around noon and midnight, and steps go round" {
+    assert sang.time_text(sang.time_at(0), true) == "12:00 AM" && sang.time_text(sang.time_at(0), false) == "00:00"
+    assert sang.time_text(sang.time_at(725), true) == "12:05 PM" && sang.time_text(sang.time_at(1439), true) == "11:59 PM"
+    assert sang.step_time(1439, 5, false) == 0 && sang.step_time(0, 5, true) == 1435
+    assert sang.step_time(607, 5, false) == 610 && sang.step_time(607, 5, true) == 605
 }

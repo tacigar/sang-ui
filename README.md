@@ -16,7 +16,7 @@ early experimental stage.
   out from one colour per tone, and text keeps a contrast of at least 4.5:1 whatever colour you choose.
 - **The same options everywhere.** `variant`, `tone`, `size` and `disabled` mean the same on every component that has
   them, and you only write the ones you change.
-- **More components**, such as a date field, autocomplete, steppers, pagination, breadcrumbs, tables, form fields with
+- **More components**, such as date and time fields, autocomplete, steppers, pagination, breadcrumbs, tables, form fields with
   errors, and an app bar.
 
 ## Try it
@@ -54,6 +54,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `button` | `button`, `icon_button` |
 | `input` | `text_field`, `select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
 | `date` | `date_field`, `calendar` |
+| `time` | `time_field`, `clock` |
 | `popup` | `menu`, `autocomplete`, `toggle_group`, `tooltip`, `drawer` |
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
@@ -69,7 +70,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 - A click outside an open menu, dropdown or calendar closes it only within the same scroll area. A click elsewhere, such
   as on a sidebar, does its own work and leaves it open.
 - A tooltip shows on hover only, not on keyboard focus, and at once.
-- Calendars show English names and ISO dates.
+- Calendars and clocks are labelled in English, and dates are shown as ISO dates.
 - `table` draws every row and holds only text. Use pages for long data.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.
