@@ -61,3 +61,246 @@ fn option_row<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, select
     v.button_box("item", label, .Fill, .Fixed { pt: 34.0 }, st, move msg)
     v.describe(if selected || lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
+
+pub struct MenuItem {
+    pub label: str
+    pub icon: str = ""
+    /// Shown on the right, such as `⌘C`. Bind the key itself with `v.key`.
+    pub shortcut: str = ""
+    pub danger: bool = false
+    pub disabled: bool = false
+    /// Draw a line above this entry.
+    pub divider: bool = false
+}
+
+/// The next entry that isn't disabled after `at`, or before it with `back`, going round at the ends.
+pub fn next_item(items: [MenuItem], at: Option<u64>, back: bool) -> Option<u64> {
+    let n = items.len()
+    if n == 0 { return .None }
+    let i = match at {
+        .Some(x) => std.num.min<u64>(x, n - 1)
+        .None => if back { 0 } else { n - 1 }
+    }
+    for _ in 0..n {
+        i = if back { if i == 0 { n - 1 } else { i - 1 } } else if i + 1 >= n { 0 } else { i + 1 }
+        if !items[i].disabled { return .Some(i) }
+    }
+    .None
+}
+
+pub struct MenuProps {
+    pub variant: Variant = .Outlined
+    pub tone: Tone = .Neutral
+    pub size: Size = .Md
+    pub width: f32 = 220.0
+    /// Line the menu up with the button's right edge: for buttons at the right of the window.
+    pub align_end: bool = false
+}
+
+/// A button that opens a menu. Arrow keys, Home and End move through it, Enter or Space picks, and
+/// Escape or Tab closes. Entries are `key/popup/panel/<index>/item`.
+pub fn menu<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, label: str, items: [MenuItem], state: Popup,
+    send: |Popup| -> Msg, pick: |u64| -> Msg, p: MenuProps = MenuProps {},
+) {
+    v.col(key, ui.Box { w: .Hug }) { mut v =>
+        let flip = send(Popup { open: !state.open })
+        button(mut v, t, "trigger", label, move flip, variant: p.variant, tone: p.tone, size: p.size, end_icon: if state.open { "chevron.up" } else { "chevron.down" })
+        if state.open {
+            v.key(.Down, ui.Mods {}, send(Popup { open: true, at: next_item(items, state.at, false) }))
+            v.key(.Up, ui.Mods {}, send(Popup { open: true, at: next_item(items, state.at, true) }))
+            v.key(.Home, ui.Mods {}, send(Popup { open: true, at: next_item(items, .None, false) }))
+            v.key(.End, ui.Mods {}, send(Popup { open: true, at: next_item(items, .Some(0), true) }))
+            v.key(.Escape, ui.Mods {}, send(Popup {}))
+            v.key(.Tab, ui.Mods {}, send(Popup {}))
+            if state.at is .Some(i) && i < items.len() && !items[i].disabled {
+                v.key(.Enter, ui.Mods {}, pick(i))
+                v.key(.Space, ui.Mods {}, pick(i))
+            }
+            let panel = popup(mut v, t, .{ w: .Fixed { pt: p.width }, align_end: p.align_end }, send(Popup {}))
+            for i in 0..items.len() {
+                if items[i].divider { divider(mut v, t, "line:${i}") }
+                v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v => menu_row(mut v, t, items[i], state.at == .Some(i), pick(i)) }
+            }
+            popup_end(mut v, move panel)
+        }
+    }
+}
+
+priv fn menu_row<Msg>(mut v: ui.View<Msg>, t: Theme, it: MenuItem, lit: bool, move msg: Msg) {
+    let fg = if it.disabled { ui.Color.over_srgb(t.palette.paper, t.palette.text, 0.42) } else if it.danger { t.tone(.Error).ink } else { t.palette.text }
+    let hover = if it.danger { t.tone(.Error).soft } else { tint(t, 0.08) }
+    let base = ui.Style {
+        font: theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
+        pad: ui.Insets { left: if it.icon != "" { 34.0 } else { 9.0 }, top: 7.0, right: if it.shortcut != "" { 60.0 } else { 9.0 }, bottom: 7.0 }
+        radius: t.radius * 0.75
+        bg: .Some(if lit { hover } else { ui.Color.clear() })
+        color: .Some(fg)
+    }
+    if it.disabled {
+        let _ = move msg
+        v.row("item", ui.Box { h: .Fill, align: .Center, style: v.style(base) }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.text("label", it.label, v.style(ui.Style { font: base.font, color: .Some(fg) }))
+        }
+    } else {
+        let st = v.style(ui.Style { hover_bg: .Some(hover), focus_for: v.scope_id().child("item"), ..base })
+        v.button_box("item", it.label, .Fill, .Fill, st, move msg)
+        v.describe(if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, it.shortcut)
+    }
+    if it.icon != "" || it.shortcut != "" {
+        v.row("extra", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.decorative()
+            if it.icon != "" { icon(mut v, "icon", it.icon, 16.0, fg) }
+            v.spacer("mid", .Fill, .Fixed { pt: 0.0 })
+            if it.shortcut != "" { text(mut v, t, "shortcut", it.shortcut, variant: .Caption, ink: .Muted) }
+        }
+    }
+}
+
+/// Shows `hint` while the pointer is over a control inside `body`. Plain text doesn't count: `ui`
+/// only tracks the pointer over controls. The hint isn't read out, so give the control a full label.
+pub fn tooltip<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, hint: str, body: |mut ui.View<Msg>| -> ()) {
+    let shown = v.hover_within(v.scope_id().child(key))
+    let g = v.open_col(key, ui.Box { w: .Hug })
+    defer v.end(move g)
+    body(mut v)
+    if shown && hint != "" {
+        let font = theme_font(t, 12.0, ui.FACE_MEDIUM, .Center)
+        let w = v.measure_text(hint, font) + 20.0
+        v.col("anchor", ui.Box { h: .Fixed { pt: 0.0 }, align: .Center }) { mut v =>
+            v.decorative()
+            v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+            let st = v.style(ui.Style {
+                overlay: true, blocks_input: false, fade_enter: true
+                radius: t.radius * 0.75, bg: .Some(t.palette.text), pad: ui.Insets.xy(9.0, 5.0)
+                shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.2
+            })
+            v.col("tip", ui.Box { w: .Fixed { pt: w }, style: st }) { mut v =>
+                v.text_box("text", hint, .Fill, .Hug, v.style(ui.Style { font, color: .Some(t.palette.background) }))
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum Side { Left, Right }
+
+@derive(Copy)
+pub struct DrawerProps {
+    pub side: Side = .Right
+    pub width: f32 = 340.0
+}
+
+/// A panel over one side of the window. Put it last inside a `stack` that fills the window. Its
+/// cross, a click outside or Escape sends `close`.
+pub fn drawer<Msg: std.Clone>(mut v: ui.View<Msg>, t: Theme, key: str, open: bool, title: str, move close: Msg, p: DrawerProps, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    let back = v.style(scrim_style(t))
+    let layer = v.open_stack(key, ui.Box { h: .Fill, style: back })
+    defer v.end(move layer)
+    backdrop(mut v, close.clone())
+    let side = v.open_row("side", ui.Box { h: .Fill, justify: if p.side is .Left { .Start } else { .End } })
+    defer v.end(move side)
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(t.palette.paper)
+        shadow_blur: 24.0, shadow_alpha: 0.24
+    })
+    let panel = v.open_col("panel", ui.Box { w: .Fixed { pt: p.width }, h: .Fill, gap: 14.0, pad: ui.Insets.all(22.0), style: st })
+    defer v.end(move panel)
+    v.describe_dialog()
+    v.key(.Escape, ui.Mods {}, close.clone())
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        text(mut v, t, "title", title, variant: .H3, fill: true)
+        icon_button(mut v, t, "close", "Close", "xmark", close.clone(), size: .Sm)
+    }
+    body(mut v)
+}
+
+/// The indexes of the options that contain `query`, ignoring case: at most `limit`, in order.
+pub fn matching(options: [str], query: str, limit: u64) -> Vec<u64> {
+    let want = std.text.lower(query.trim())
+    let out: Vec<u64> = []
+    for i in 0..options.len() {
+        if out.len() >= limit { break }
+        if want == "" || std.text.lower(options[i]).contains(want) { out.push(i) }
+    }
+    out
+}
+
+/// A text field that suggests options. `input` receives the typed text: store it, and open the popup
+/// with `Popup.shown()`. `pick` receives an index into `options`: store that option as the text, and
+/// close it with `Popup {}`. Up and Down move, Enter picks, Escape or Tab closes.
+/// The field is `key/input`; suggestions are `key/popup/panel/<option index>/item`.
+pub fn autocomplete<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, label: str, query: str, options: [str], state: Popup,
+    input: |move str| -> Msg, send: |Popup| -> Msg, pick: |u64| -> Msg, p: FieldProps = FieldProps {},
+) {
+    let bad = p.error != ""
+    let found = matching(options, query, 7)
+    let n = found.len()
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, p.required)
+        let st = v.style(field_style(t, p.tone, query == "", bad, state.open, 12.0, v.scope_id().child("input")))
+        v.field("input", label, query, .{ h: .Fixed { pt: 38.0 }, style: st }, |move s| input(move s))
+        if n > 0 {
+            let (up, down): (u64, u64) = match state.at {
+                .Some(i) => (if i == 0 || i >= n { n - 1 } else { i - 1 }, if i + 1 >= n { 0 } else { i + 1 })
+                .None => (n - 1, 0)
+            }
+            v.on_key(.Down, ui.Mods {}, send(Popup { open: true, at: .Some(down) }))
+            v.on_key(.Up, ui.Mods {}, send(Popup { open: true, at: .Some(up) }))
+            if state.open && state.at is .Some(i) && i < n { v.on_key(.Enter, ui.Mods {}, pick(found[i])) }
+        }
+        if state.open {
+            v.key(.Escape, ui.Mods {}, send(Popup {}))
+            v.key(.Tab, ui.Mods {}, send(Popup {}))
+            let panel = popup(mut v, t, .{}, send(Popup {}))
+            if n == 0 {
+                v.row("none", ui.Box { pad: ui.Insets.xy(9.0, 8.0) }) { mut v => text(mut v, t, "text", "No matches", ink: .Muted) }
+            }
+            for i in 0..n {
+                let ix = found[i]
+                v.row_ix(ix, ui.Box {}) { mut v => option_row(mut v, t, p.tone, options[ix], false, state.at == .Some(i), pick(ix)) }
+            }
+            popup_end(mut v, move panel)
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}
+
+@derive(Copy)
+pub struct ToggleProps {
+    pub size: Size = .Md
+    pub tone: Tone = .Primary
+}
+
+/// Joined buttons, one of which is chosen. Left and Right move the choice.
+/// Each is `key/<index>/action`.
+pub fn toggle_group<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, labels: [str], selected: u64, pick: |u64| -> Msg, p: ToggleProps = ToggleProps {}) {
+    let m = metrics(p.size)
+    let c = t.tone(p.tone)
+    let n = labels.len()
+    let track = v.style(ui.Style { radius: t.radius, bg: .Some(tint(t, 0.08)) })
+    v.row(key, ui.Box { w: .Hug, gap: 2.0, pad: ui.Insets.all(3.0), style: track }) { mut v =>
+        for i in 0..n {
+            let on = i == selected
+            v.col_ix(i, ui.Box { w: .Hug }) { mut v =>
+                let h = m.h - 6.0
+                let pad = line_pad(t, h, m.font)
+                let st = v.style(ui.Style {
+                    font: theme_font(t, m.font, ui.FACE_MEDIUM, .Center)
+                    pad: ui.Insets.xy(m.pad - 2.0, pad)
+                    radius: ui.nonneg_f32(t.radius - 3.0)
+                    bg: .Some(if on { c.main } else { ui.Color.clear() })
+                    hover_bg: .Some(if on { c.hover } else { tint(t, 0.14) })
+                    color: .Some(if on { c.on } else { t.palette.text })
+                    focus_for: v.scope_id().child("action")
+                })
+                v.button_box("action", labels[i], .Hug, .Fixed { pt: h }, st, pick(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.on_key(.Left, ui.Mods {}, pick(if selected == 0 || selected >= n { n - 1 } else { selected - 1 }))
+                v.on_key(.Right, ui.Mods {}, pick(if selected + 1 >= n { 0 } else { selected + 1 }))
+            }
+        }
+    }
+}
