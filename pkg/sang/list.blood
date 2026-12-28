@@ -1,0 +1,81 @@
+/// Lists of entries to choose from or act on.
+namespace sang
+
+pub struct ListItem {
+    pub label: str
+    /// A second line, under the label.
+    pub detail: str = ""
+    pub icon: str = ""
+    /// Short text on the right, such as a time or a count.
+    pub trailing: str = ""
+    pub disabled: bool = false
+    /// Non-empty: starts a section with this title.
+    pub section: str = ""
+}
+
+@derive(Copy)
+pub struct ListProps {
+    pub selected: Option<u64> = .None
+    pub tone: Tone = .Primary
+    /// Less space around each entry.
+    pub dense: bool = false
+    /// Draw a line between entries.
+    pub dividers: bool = false
+}
+
+/// A list whose entries send `pick`. It has no background of its own, so put it in a `card` or a `paper`.
+/// Entries are `key/<index>/item/action`. Long labels and details wrap.
+pub fn list<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, items: [ListItem], pick: |u64| -> Msg, p: ListProps = ListProps {}) {
+    v.col(key, ui.Box { gap: if p.dividers { 0.0 } else { 2.0 } }) { mut v =>
+        for i in 0..items.len() {
+            v.col_ix(i, ui.Box {}) { mut v =>
+                let section = items[i].section != ""
+                if p.dividers && i > 0 && !section { divider(mut v, t, "line") }
+                if section {
+                    let pad = ui.Insets { left: 12.0, top: if i > 0 { 14.0 } else { 2.0 }, right: 12.0, bottom: 6.0 }
+                    v.row("section", ui.Box { pad }) { mut v =>
+                        text(mut v, t, "title", items[i].section, variant: .Overline, ink: .Muted, fill: true)
+                        v.describe_heading()
+                    }
+                }
+                list_row(mut v, t, items[i], p.selected == .Some(i), p, pick(i))
+            }
+        }
+    }
+}
+
+fn list_row<Msg>(mut v: ui.View<Msg>, t: Theme, item: ListItem, on: bool, p: ListProps, move msg: Msg) {
+    let c = t.tone(p.tone)
+    let main = if on { c.ink } else { t.palette.text }
+    let side = if on { c.ink } else { t.palette.muted }
+    let root = v.style(ui.Style { opacity: if item.disabled { DISABLED_ALPHA } else { 1.0 } })
+    v.stack("item", ui.Box { min_h: if p.dense { 34.0 } else { 44.0 }, style: root }) { mut v =>
+        let base = ui.Style {
+            font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: t.radius
+            bg: .Some(if on { c.soft } else { ui.Color.clear() })
+        }
+        let name = if item.detail == "" { item.label.clone() } else { "${item.label}, ${item.detail}" }
+        if item.disabled {
+            let _ = move msg
+            v.col("action", ui.Box { h: .Fill, style: v.style(base) }) { mut v => v.describe(ui.DISABLED, name) }
+        } else {
+            let st = v.style(ui.Style {
+                hover_bg: .Some(if on { c.soft_hover } else { tint(t, 0.06) })
+                pressed_bg: .Some(if on { c.soft_hover } else { tint(t, 0.1) }), ..base
+            })
+            v.button_box("action", name, .Fill, .Fill, st, move msg)
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, item.trailing)
+        }
+        let y: f32 = if p.dense { 6.0 } else { 9.0 }
+        v.row("content", ui.Box { min_h: if p.dense { 34.0 } else { 44.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, y) }) { mut v =>
+            v.decorative()
+            if item.icon != "" { icon(mut v, "icon", item.icon, 18.0, side) }
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                let face = if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+                v.text_box("label", item.label, .Fill, .Hug, v.style(ui.Style { font: theme_font(t, 14.0, face, .Left), color: .Some(main) }))
+                if item.detail != "" { text(mut v, t, "detail", item.detail, variant: .Caption, ink: .Muted, fill: true) }
+            }
+            if item.trailing != "" { v.text("trailing", item.trailing, v.style(ui.Style { font: theme_font(t, 12.5, ui.FACE_REGULAR, .Right), color: .Some(side) })) }
+        }
+    }
+}

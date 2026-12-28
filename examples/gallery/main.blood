@@ -5,8 +5,8 @@ namespace gallery
 
 const W: f32 = 1080.0
 const H: f32 = 780.0
-const PAGES: [str; 7] = ["Buttons", "Inputs", "Pickers", "Data", "Navigation", "Feedback", "Overlays"]
-const ICONS: [str; 7] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "map", "bell", "square.on.square"]
+const PAGES: [str; 8] = ["Buttons", "Inputs", "Pickers", "Data", "Lists", "Navigation", "Feedback", "Overlays"]
+const ICONS: [str; 8] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "list.bullet", "map", "bell", "square.on.square"]
 const ACCENTS: [u32; 4] = [0xc81e3au32, 0x1d5fd1u32, 0x0f766eu32, 0x7c3aedu32]
 const ACCENT_NAMES: [str; 4] = ["Blood", "Blue", "Teal", "Violet"]
 const ROLES: [str; 4] = ["Engineer", "Designer", "Product manager", "Other"]
@@ -29,7 +29,7 @@ const PEOPLE: [[str; 3]; 4] = [
 pub enum Msg {
     Page(u64), Accent(u64), Dark, Hit, Load
     Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
-    Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
+    Letter(u64), Folder(u64), Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
     Dialog(bool), Snack(bool), Drawer(bool)
     View(u64), City(str), CityPopup(sang.Popup), CityPick(u64)
     EndPopup(sang.TimePopup), End(std.time.TimeOfDay)
@@ -56,6 +56,8 @@ pub struct State {
     pub step: u64 = 1
     pub section: u64 = 0
     pub filter: bool = true
+    pub folder: u64 = 0
+    pub letter: u64 = 1
     pub order: Option<sang.Sort> = .None
     /// Indices into `PEOPLE`, as shown.
     pub shown: Vec<u64> = [0, 1, 2, 3]
@@ -234,6 +236,31 @@ fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     }
 }
 
+fn lists(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    let folders: [sang.ListItem; 6] = [
+        sang.ListItem { label: "Inbox", icon: "tray", trailing: "12", section: "Mailboxes" }
+        sang.ListItem { label: "Drafts", icon: "doc", trailing: "2" }
+        sang.ListItem { label: "Sent", icon: "paperplane" }
+        sang.ListItem { label: "Work", icon: "folder", section: "Folders" }
+        sang.ListItem { label: "Receipts", icon: "folder" }
+        sang.ListItem { label: "Shared", icon: "person.2", disabled: true }
+    ]
+    let letters: [sang.ListItem; 4] = [
+        sang.ListItem { label: "Aiko Tanaka", detail: "The new release notes are ready to read", trailing: "9:41", icon: "person.crop.circle" }
+        sang.ListItem { label: "Ben Ortiz", detail: "Two ideas for the settings page. The first keeps the tabs and moves the search field to the top, the second drops the tabs.", trailing: "8:15", icon: "person.crop.circle" }
+        sang.ListItem { label: "Chloe Martin", detail: "Lunch on Friday?", trailing: "Yesterday", icon: "person.crop.circle" }
+        sang.ListItem { label: "佐藤さん", detail: "資料をお送りします。ご確認ください。", trailing: "Monday", icon: "person.crop.circle" }
+    ]
+    v.row("cols", ui.Box { gap: 16.0 }) { mut v =>
+        sang.paper(mut v, t, "folders", .{ w: .Fixed { pt: 230.0 }, pad: 10.0 }) { mut v =>
+            sang.list(mut v, t, "list", folders, |i| .Folder(i), selected: .Some(s.folder), dense: true)
+        }
+        sang.card(mut v, t, "letters", "Inbox", "", .{ pad: 14.0 }) { mut v =>
+            sang.list(mut v, t, "list", letters, |i| .Letter(i), selected: .Some(s.letter), dividers: true)
+        }
+    }
+}
+
 fn navigation(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     sang.card(mut v, t, "crumbs", "Breadcrumbs and tabs", "", .{}) { mut v =>
         sang.breadcrumbs(mut v, t, "path", CRUMBS, |_| .Hit)
@@ -299,8 +326,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         1 => inputs(s, t, mut v)
                         2 => pickers(s, t, mut v)
                         3 => data(s, t, mut v)
-                        4 => navigation(s, t, mut v)
-                        5 => feedback(s, t, mut v)
+                        4 => lists(s, t, mut v)
+                        5 => navigation(s, t, mut v)
+                        6 => feedback(s, t, mut v)
                         _ => overlays(s, t, mut v)
                     }
                 }
@@ -355,6 +383,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Step(i) => s.step = i
         .Open(i) => s.section = if s.section == i { PAGES.len() } else { i }
         .Filter => s.filter = false
+        .Folder(i) => s.folder = i
+        .Letter(i) => s.letter = i
         .Sort(x) => { s.order = .Some(x); sort_people(mut s.shown, x) }
         .Row(x) => toggle_people(mut s, x)
         .Dialog(x) => s.dialog = x

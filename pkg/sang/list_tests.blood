@@ -1,0 +1,68 @@
+namespace sang.list_tests
+
+@derive(Eq) enum Msg { Pick(u64) }
+
+struct App { at: Option<u64> = .None }
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let items: [sang.ListItem; 4] = [
+        sang.ListItem { label: "Inbox", section: "Mail", trailing: "12" }
+        sang.ListItem { label: "Aiko", detail: "A detail that is long enough to need more than one line in a list as narrow as this one" }
+        sang.ListItem { label: "Shared", disabled: true }
+        sang.ListItem { label: "Archive", section: "Other" }
+    ]
+    sang.list(mut v, sang.Theme.light(), "it", items, |i| .Pick(i), selected: s.at, dividers: true)
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Pick(i) => s.at = .Some(i) }
+    move cmds
+}
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    w.input_with(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    frame(s, mut w)
+}
+
+priv fn entry(i: u64) -> ui.Id { ui.key("it").index(i).child("item") }
+
+test "an entry is picked by a click anywhere on it, and tells screen readers that it is selected" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 300.0, 500.0)
+    frame(s, mut w)
+    click(mut s, mut w, entry(1).child("content").child("words").child("detail"))
+    assert s.at == .Some(1)
+    let .Some(n) = w.a11y.node(entry(1).child("action")) else { assert false; return }
+    assert (n.flags & ui.SELECTED) != 0
+    click(mut s, mut w, entry(0).child("action"))
+    assert s.at == .Some(0)
+}
+
+test "a disabled entry ignores clicks and says so" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 300.0, 500.0)
+    frame(s, mut w)
+    click(mut s, mut w, entry(2).child("action"))
+    let .Some(n) = w.a11y.node(entry(2).child("action")) else { assert false; return }
+    assert s.at is .None && (n.flags & ui.DISABLED) != 0
+}
+
+test "an entry with a long detail grows, and its button with it" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 300.0, 500.0)
+    frame(s, mut w)
+    let (.Some(short), .Some(long), .Some(words), .Some(next)) = (
+        w.rect_of(entry(0).child("action")), w.rect_of(entry(1).child("action")),
+        w.rect_of(entry(1).child("content").child("words")), w.rect_of(entry(2).child("action")),
+    ) else { assert false; return }
+    assert long.h > short.h + 20.0
+    assert long.y + long.h >= words.y + words.h && next.y >= long.y + long.h
+}
