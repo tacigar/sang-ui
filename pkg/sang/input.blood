@@ -113,8 +113,6 @@ fn choice_root<Msg>(mut v: ui.View<Msg>, disabled: bool) -> ui.Box {
 }
 
 pub fn checkbox<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, state: Check, move msg: Msg, p: ChoiceProps = ChoiceProps {}) {
-    let c = t.tone(p.tone)
-    let on = !(state is .Off)
     v.stack(key, choice_root(mut v, p.disabled)) { mut v =>
         let id = v.scope_id().child("action")
         choice_action(mut v, t, label, 18.0, p.disabled, move msg)
@@ -123,18 +121,25 @@ pub fn checkbox<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, state:
         if p.disabled { v.describe(ui.DISABLED, "") }
         v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
-            let st = v.style(ui.Style {
-                radius: std.num.min<f32>(t.radius, 5.0)
-                bg: .Some(if on { c.main } else { t.palette.paper })
-                border_w: if on { 0.0 } else { 1.5 }
-                border: .Some(t.palette.muted)
-                focus_for: id
-                pad: ui.Insets.all(2.0)
-            })
-            v.stack("box", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: st }) { mut v =>
-                if on { icon(mut v, "icon", if state is .Mixed { "minus" } else { "checkmark" }, 14.0, c.on) }
-            }
+            check_mark(mut v, t, p.tone, state, id)
         }
+    }
+}
+
+/// The square of a checkbox whose hit target is `id`.
+fn check_mark<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, state: Check, id: ui.Id) {
+    let c = t.tone(tone)
+    let on = !(state is .Off)
+    let st = v.style(ui.Style {
+        radius: std.num.min<f32>(t.radius, 5.0)
+        bg: .Some(if on { c.main } else { t.palette.paper })
+        border_w: if on { 0.0 } else { 1.5 }
+        border: .Some(t.palette.muted)
+        focus_for: id
+        pad: ui.Insets.all(2.0)
+    })
+    v.stack("box", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: st }) { mut v =>
+        if on { icon(mut v, "icon", if state is .Mixed { "minus" } else { "checkmark" }, 14.0, c.on) }
     }
 }
 

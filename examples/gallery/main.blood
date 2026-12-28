@@ -29,7 +29,7 @@ const PEOPLE: [[str; 3]; 4] = [
 pub enum Msg {
     Page(u64), Accent(u64), Dark, Hit, Load
     Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
-    Tab(u64), Table(u64), Step(u64), Open(u64), Filter
+    Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
     Dialog(bool), Snack(bool), Drawer(bool)
     View(u64), City(str), CityPopup(sang.Popup), CityPick(u64)
     EndPopup(sang.TimePopup), End(std.time.TimeOfDay)
@@ -56,6 +56,10 @@ pub struct State {
     pub step: u64 = 1
     pub section: u64 = 0
     pub filter: bool = true
+    pub order: Option<sang.Sort> = .None
+    /// Indices into `PEOPLE`, as shown.
+    pub shown: Vec<u64> = [0, 1, 2, 3]
+    pub picked_people: [bool; 4] = [false, true, false, false]
     pub dialog: bool = false
     pub snack: bool = false
     pub drawer: bool = false
@@ -187,6 +191,19 @@ fn overlays(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     sang.card(mut v, t, "drawer", "Drawer", "", .{}) { mut v => sang.button(mut v, t, "open", "Open filters", .Drawer(true), variant: .Outlined, start_icon: "line.3.horizontal.decrease") }
 }
 
+/// Commits compare as numbers, everything else as text.
+fn compare_people(a: u64, b: u64, col: u64) -> Ordering {
+    let (x, y) = (PEOPLE[a][col], PEOPLE[b][col])
+    if col == 2 { (std.num.parse_u64(x) ?? 0).cmp(std.num.parse_u64(y) ?? 0) } else { x.cmp(y) }
+}
+
+fn sort_people(mut shown: Vec<u64>, by: sang.Sort) {
+    std.slice.sort_by(mut shown, |a, b| {
+        let up = compare_people(a, b, by.col)
+        if by.descending { up.reverse() } else { up }
+    })
+}
+
 fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     sang.card(mut v, t, "small", "Chips, badges and avatars", "", .{}) { mut v =>
         v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
@@ -205,7 +222,10 @@ fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
         sang.Column { title: "Name", weight: 2.0 }, sang.Column { title: "Role", weight: 2.0 }
         sang.Column { title: "Commits", align: .Right }
     ]
-    sang.table(mut v, t, "people", cols, 4, |r, c| PEOPLE[r][c].clone())
+    sang.data_table(
+        mut v, t, "people", cols, s.shown.len(), |r, c| PEOPLE[s.shown[r]][c].clone(),
+        s.order, |x| .Sort(x), |r| s.picked_people[s.shown[r]], |x| .Row(x),
+    )
     sang.accordion(mut v, t, "q0", "What is sang built on?", s.section == 0, .Open(0)) { mut v =>
         sang.text(mut v, t, "a", "The official ui package: its layout, text, input, accessibility and animation.", fill: true)
     }
@@ -302,6 +322,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+fn toggle_people(mut s: State, x: sang.Rows) {
+    match x {
+        .One(r) => { let who = s.shown[r]; s.picked_people[who] = !s.picked_people[who] }
+        .All => {
+            let all = sang.check_all(4, |i| s.picked_people[i]) is .On
+            s.picked_people = [!all; 4]
+        }
+    }
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .Page(i) => s.page = i
@@ -325,6 +355,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Step(i) => s.step = i
         .Open(i) => s.section = if s.section == i { PAGES.len() } else { i }
         .Filter => s.filter = false
+        .Sort(x) => { s.order = .Some(x); sort_people(mut s.shown, x) }
+        .Row(x) => toggle_people(mut s, x)
         .Dialog(x) => s.dialog = x
         .Drawer(x) => s.drawer = x
         .View(i) => s.view = i
@@ -387,6 +419,7 @@ pub fn main() -> u8 {
             if args[i] == "--menu" { s.menu = sang.Popup { open: true, at: .Some(1) } }
             if args[i] == "--city" { s.city = "o"; s.city_popup = sang.Popup { open: true, at: .Some(1) } }
             if args[i] == "--time" { s.start = .Some(sang.time_at(14 * 60 + 30)); s.start_popup = sang.TimePopup { open: true, cursor: sang.time_at(14 * 60 + 30) } }
+            if args[i] == "--sorted" { s.order = .Some(sang.Sort { col: 2, descending: true }); sort_people(mut s.shown, sang.Sort { col: 2, descending: true }) }
             if args[i] == "--dial" { s.end_popup.open = true }
             if args[i] == "--alarm" { s.alarm_popup = sang.TimePopup { open: true, cursor: sang.time_at(18 * 60 + 41), hand: .Minute } }
             if args[i] == "--date" { s.date = .Some(TODAY); s.date_popup.open = true }

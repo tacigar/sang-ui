@@ -59,7 +59,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `popup` | `menu`, `autocomplete`, `toggle_group`, `tooltip`, `drawer` |
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
-| `data` | `chip`, `chip_action`, `badge`, `avatar`, `table` |
+| `data` | `chip`, `chip_action`, `badge`, `avatar`, `table`, `data_table` |
 | `feedback` | `alert`, `dialog`, `dialog_actions`, `snackbar`, `linear_progress`, `circular_progress`, `skeleton` |
 
 ## Known gaps
@@ -72,6 +72,6 @@ as in `ui`: a component draws the value it is given and sends a message.
   as on a sidebar, does its own work and leaves it open.
 - A tooltip shows on hover only, not on keyboard focus, and at once.
 - Calendars and clocks are labelled in English, and dates are shown as ISO dates.
-- `table` draws every row and holds only text. Use pages for long data.
+- `table` and `data_table` draw every row and hold only text. Use pages for long data.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.

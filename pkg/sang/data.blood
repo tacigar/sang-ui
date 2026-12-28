@@ -60,6 +60,8 @@ pub struct Column {
     /// Share of the table's width.
     pub weight: f32 = 1.0
     pub align: ui.TextAlign = .Left
+    /// Whether `data_table` lets people sort by this column.
+    pub sortable: bool = true
 }
 
 /// A table of text. `cell` returns the text at a row and column.
@@ -87,6 +89,112 @@ pub fn table<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, cols: [Column], rows:
                     }
                 }
             }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Sort {
+    pub col: u64
+    pub descending: bool = false
+}
+
+/// The order after a click on the title of `col`: ascending first, then the other way round.
+pub fn Sort.after(now: Option<Sort>, col: u64) -> Sort {
+    match now {
+        .Some(s) => Sort { col, descending: s.col == col && !s.descending }
+        .None => Sort { col }
+    }
+}
+
+/// What a checkbox of a `data_table` stands for.
+@derive(Copy, Eq, Show) pub enum Rows { All, One(u64) }
+
+/// The state of the checkbox for all rows.
+pub fn check_all(rows: u64, selected: |u64| -> bool) -> Check {
+    let n: u64 = 0
+    for r in 0..rows { if selected(r) { n += 1 } }
+    if n == 0 { .Off } else if n == rows { .On } else { .Mixed }
+}
+
+/// A table with titles that sort and rows that can be selected. The caller owns both states and the
+/// order: `cell` and `selected` get the row as shown, so sort your data, or a list of indices, when `sort` arrives.
+/// `toggle(.All)` should select every row, or none if all of them are selected (see `check_all`).
+/// Titles are `key/head/h:<col>/action`; checkboxes are `key/head/all/action` and `key/<row>/row/check/action`.
+pub fn data_table<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, cols: [Column], rows: u64, cell: |u64, u64| -> str,
+    order: Option<Sort>, sort: |Sort| -> Msg, selected: |u64| -> bool, toggle: |Rows| -> Msg, tone: Tone = .Primary,
+) {
+    if cols.len() == 0 { return }
+    let tracks: Vec<ui.GridTrack> = [.Fixed { pt: 18.0 }]
+    for c in cols { tracks.push(.Fr { n: c.weight }) }
+    let frame = v.style(ui.Style { clip_children: true, ..paper_style(t, .Outlined) })
+    let c = t.tone(tone)
+    v.col(key, ui.Box { style: frame }) { mut v =>
+        let head = v.style(ui.Style { bg: .Some(tint(t, 0.04)) })
+        v.grid("head", ui.Box { pad: ui.Insets.xy(16.0, 8.0), gap: 12.0, style: head }, tracks.view_of()) { mut v =>
+            check_cell(mut v, t, "all", "Select all rows", tone, check_all(rows, selected), toggle(.All))
+            for i in 0..cols.len() {
+                let now: Option<bool> = if order is .Some(o) && o.col == i { .Some(o.descending) } else { .None }
+                sort_title(mut v, t, "h:${i}", cols[i], now, sort(Sort.after(order, i)))
+            }
+        }
+        for r in 0..rows {
+            let on = selected(r)
+            v.col_ix(r, ui.Box {}) { mut v =>
+                divider(mut v, t, "line")
+                let row = v.style(ui.Style {
+                    bg: .Some(if on { c.soft } else { ui.Color.clear() })
+                    hover_bg: .Some(if on { c.soft_hover } else { tint(t, 0.04) })
+                })
+                v.grid("row", ui.Box { pad: ui.Insets.xy(16.0, 9.0), gap: 12.0, style: row }, tracks.view_of()) { mut v =>
+                    check_cell(mut v, t, "check", "Select ${cell(r, 0)}", tone, Check.of(on), toggle(.One(r)))
+                    for i in 0..cols.len() {
+                        let st = v.style(ui.Style { font: t.font(.Body, cols[i].align), color: .Some(t.palette.text) })
+                        v.row("c:${i}", ui.Box { min_h: 26.0, align: .Center }) { mut v => v.text_box("text", cell(r, i), .Fill, .Hug, st) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A button that only screen readers can name. What it looks like is drawn over it.
+fn bare_button<Msg>(mut v: ui.View<Msg>, name: str, move msg: Msg) {
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()) })
+    v.button_box("action", name, .Fill, .Fill, st, move msg)
+}
+
+fn check_cell<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, name: str, tone: Tone, state: Check, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
+        let id = v.scope_id().child("action")
+        bare_button(mut v, name, move msg)
+        v.describe_switch(state is .On)
+        if state is .Mixed { v.describe(0u8, "mixed") }
+        v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            check_mark(mut v, t, tone, state, id)
+        }
+    }
+}
+
+/// `now` is whether the table is sorted by this column, and if so, whether it is descending.
+fn sort_title<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, col: Column, now: Option<bool>, move msg: Msg) {
+    let ink = if now is .Some { t.palette.text } else { t.palette.muted }
+    let right = col.align is .Right
+    v.stack(key, ui.Box { h: .Fixed { pt: 26.0 } }) { mut v =>
+        if col.sortable {
+            bare_button(mut v, col.title, move msg)
+            v.describe(0u8, match now { .None => "not sorted", .Some(down) => if down { "descending" } else { "ascending" } })
+        } else {
+            let _ = move msg
+        }
+        v.row("title", ui.Box { h: .Fill, align: .Center, gap: 5.0, justify: match col.align { .Left => .Start, .Right => .End, _ => .Center } }) { mut v =>
+            if col.sortable { v.decorative() }
+            let mark = if now == .Some(true) { "arrow.down" } else { "arrow.up" }
+            if right && now is .Some { icon(mut v, "mark", mark, 11.0, ink) }
+            v.text("text", col.title, v.style(ui.Style { font: theme_font(t, 12.5, ui.FACE_SEMIBOLD, .Left), color: .Some(ink) }))
+            if !right && now is .Some { icon(mut v, "mark", mark, 11.0, ink) }
         }
     }
 }

@@ -1,0 +1,90 @@
+namespace sang.data_tests
+
+const PEOPLE: [[str; 2]; 3] = [["Ben", "94"], ["Aiko", "128"], ["Dev", "57"]]
+
+@derive(Eq) enum Msg { Sort(sang.Sort), Toggle(sang.Rows) }
+
+struct App {
+    order: Option<sang.Sort> = .None
+    /// The people as shown.
+    shown: Vec<u64> = [0, 1, 2]
+    picked: [bool; 3] = [false; 3]
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = sang.Theme.light()
+    let cols: [sang.Column; 3] = [
+        sang.Column { title: "Name" }, sang.Column { title: "Commits", align: .Right }, sang.Column { title: "Note", sortable: false }
+    ]
+    sang.data_table(
+        mut v, t, "it", cols, s.shown.len(), |r, c| if c < 2 { PEOPLE[s.shown[r]][c].clone() } else { "-" },
+        s.order, |x| .Sort(x), |r| s.picked[s.shown[r]], |x| .Toggle(x),
+    )
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Sort(x) => {
+            s.order = .Some(x)
+            std.slice.sort_by(mut s.shown, |a, b| if x.descending { b.cmp(a) } else { a.cmp(b) })
+        }
+        .Toggle(.One(r)) => { let who = s.shown[r]; s.picked[who] = !s.picked[who] }
+        .Toggle(.All) => {
+            let all = sang.check_all(3, |i| s.picked[i]) is .On
+            s.picked = [!all; 3]
+        }
+    }
+    move cmds
+}
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    w.input_with(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    frame(s, mut w)
+}
+
+test "a click on a title sorts up, then down, and starts again on another title" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 400.0)
+    frame(s, mut w)
+    let head = ui.key("it").child("head")
+    click(mut s, mut w, head.child("h:0").child("action"))
+    assert s.order == .Some(sang.Sort { col: 0 })
+    click(mut s, mut w, head.child("h:0").child("action"))
+    assert s.order == .Some(sang.Sort { col: 0, descending: true })
+    click(mut s, mut w, head.child("h:1").child("action"))
+    assert s.order == .Some(sang.Sort { col: 1 })
+    assert w.rect_of(head.child("h:2").child("action")) is .None
+}
+
+test "row checkboxes follow their row through a sort, and the one in the head shows some, all or none" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 400.0)
+    frame(s, mut w)
+    let it = ui.key("it")
+    let all = it.child("head").child("all").child("action")
+    click(mut s, mut w, it.index(0).child("row").child("check").child("action"))
+    assert s.picked[0] && !s.picked[1] && !s.picked[2]
+    assert sang.check_all(3, |i| s.picked[i]) is .Mixed
+
+    click(mut s, mut w, it.child("head").child("h:0").child("action"))
+    click(mut s, mut w, it.child("head").child("h:0").child("action"))
+    let .Some(last) = w.a11y.node(it.index(2).child("row").child("check").child("action")) else { assert false; return }
+    assert (last.flags & ui.CHECKED) != 0
+
+    click(mut s, mut w, all)
+    assert s.picked[0] && s.picked[1] && s.picked[2]
+    let .Some(n) = w.a11y.node(all) else { assert false; return }
+    assert (n.flags & ui.CHECKED) != 0
+    click(mut s, mut w, all)
+    assert !s.picked[0] && !s.picked[1] && !s.picked[2]
+}
+
+test "no rows means nothing is selected" { assert sang.check_all(0, |_| true) is .Off }
