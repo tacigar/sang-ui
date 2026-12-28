@@ -1,0 +1,216 @@
+namespace sang.tests
+
+const TONES: [sang.Tone; 7] = [.Primary, .Secondary, .Success, .Info, .Warning, .Error, .Neutral]
+const OPTIONS: [str; 3] = ["One", "Two", "Three"]
+
+@derive(Eq) enum Msg { Hit, Toggle, Pick(u64), Slide(f32), Type(str), Close }
+
+struct App {
+    hits: u64 = 0
+    disabled: bool = false
+    loading: bool = false
+    open: bool = false
+    picked: Option<u64> = .None
+    level: f32 = 50.0
+    name: str = ""
+    dialog: bool = false
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = sang.Theme.light()
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            sang.button(mut v, t, "go", "Go", .Hit, disabled: s.disabled, loading: s.loading, start_icon: "plus")
+            sang.checkbox(mut v, t, "check", "Check", sang.Check.of(s.open), .Toggle, disabled: s.disabled)
+            sang.slider(mut v, t, "level", "Level", s.level, |x| .Slide(x), step: 5.0, disabled: s.disabled)
+            sang.text_field(mut v, t, "name", "Name", s.name, |move x| .Type(move x), error: if s.name == "" { "Required" } else { "" })
+            sang.select(mut v, t, "pick", "Pick", OPTIONS, s.picked, s.open, .Toggle, |i| .Pick(i))
+            sang.pagination(mut v, t, "pages", 2, 5, |i| .Pick(i))
+        }
+        sang.dialog(mut v, t, "dialog", s.dialog, "Sure?", .Close) { mut v =>
+            sang.button(mut v, t, "yes", "Yes", .Hit)
+        }
+    }
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Hit => s.hits += 1
+        .Toggle => s.open = !s.open
+        .Pick(i) => { s.picked = .Some(i); s.open = false }
+        .Slide(x) => s.level = x
+        .Type(x) => s.name = move x
+        .Close => s.dialog = false
+    }
+    move cmds
+}
+
+priv fn page() -> ui.Id { ui.key("root").child("page") }
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, x: f32, y: f32) {
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    frame(s, mut w)
+}
+
+priv fn click_on(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    click(mut s, mut w, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "every tone is readable in both themes, whatever the primary colour" {
+    let seeds: [u32; 6] = [0xc81e3au32, 0xffeb3bu32, 0x000000u32, 0xffffffu32, 0x808080u32, 0x00e5ffu32]
+    for base in [sang.Theme.light(), sang.Theme.dark()] {
+        for seed in seeds {
+            let t = base.with_primary(ui.Color.from_rgb(seed, 1.0))
+            for tone in TONES {
+                let c = t.tone(tone)
+                assert sang.contrast(c.on, c.main) >= 4.5
+                assert sang.contrast(c.on, c.hover) >= 4.5
+                assert sang.contrast(c.on, c.pressed) >= 4.5
+                assert sang.contrast(c.ink, c.soft) >= 4.5
+                assert sang.contrast(c.ink, t.palette.background) >= 4.5
+            }
+        }
+        assert sang.contrast(base.palette.muted, base.palette.paper) >= 4.5
+    }
+}
+
+test "a button sends its message by pointer, even on its icon, unless disabled or loading" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(s, mut w)
+    let go = page().child("go")
+    click_on(mut s, mut w, go.child("action"))
+    assert s.hits == 1
+    let .Some(r) = w.rect_of(go.child("icons").child("start")) else { assert false; return }
+    click(mut s, mut w, r.x + 4.0, r.y + 4.0)
+    assert s.hits == 2
+
+    s.disabled = true
+    frame(s, mut w)
+    click_on(mut s, mut w, go.child("action"))
+    let .Some(off) = w.a11y.node(go.child("action")) else { assert false; return }
+    assert s.hits == 2 && (off.flags & ui.DISABLED) != 0
+
+    s.disabled = false
+    s.loading = true
+    frame(s, mut w)
+    click_on(mut s, mut w, go.child("action"))
+    assert s.hits == 2
+}
+
+test "a checkbox reports its state to screen readers and ignores clicks when disabled" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(s, mut w)
+    let box = page().child("check").child("action")
+    click_on(mut s, mut w, box)
+    let .Some(n) = w.a11y.node(box) else { assert false; return }
+    assert s.open && (n.flags & ui.CHECKED) != 0
+    s.disabled = true
+    frame(s, mut w)
+    click_on(mut s, mut w, box)
+    assert s.open
+}
+
+test "a slider follows the pointer and the keyboard, in steps, within its range" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(s, mut w)
+    let id = page().child("level").child("action")
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + 1.0, y: r.y + 10.0 }, draw, on)
+    assert s.level == 0.0
+    w.input_with(mut s, .Move { x: r.x + r.w * 0.5, y: r.y + 10.0 }, draw, on)
+    assert s.level == 50.0
+    w.input_with(mut s, .Move { x: r.x + r.w + 300.0, y: r.y + 10.0 }, draw, on)
+    assert s.level == 100.0
+    w.input_with(mut s, .Up { x: r.x + r.w, y: r.y + 10.0 }, draw, on)
+    frame(s, mut w)
+
+    w.input_with(mut s, .Focus { id }, draw, on)
+    w.input_with(mut s, .Key { key: .Left }, draw, on)
+    frame(s, mut w)
+    assert s.level == 95.0
+    w.input_with(mut s, .Key { key: .Home }, draw, on)
+    frame(s, mut w)
+    w.input_with(mut s, .Key { key: .Left }, draw, on)
+    assert s.level == 0.0
+}
+
+test "slider values snap to the step and survive bad ranges" {
+    let p = sang.SliderProps { min: 10.0, max: 20.0, step: 4.0 }
+    assert p.snap(13.0) == 14.0 && p.snap(99.0) == 20.0 && p.snap(-5.0) == 10.0
+    assert sang.SliderProps { min: 5.0, max: 5.0 }.snap(9.0) == 5.0
+}
+
+test "a text field shows its error until it is filled" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(s, mut w)
+    let field = page().child("name")
+    assert w.rect_of(field.child("error")) is .Some
+    w.input_with(mut s, .Focus { id: field.child("input") }, draw, on)
+    w.input_with(mut s, .Commit { text: "あい" }, draw, on)
+    frame(s, mut w)
+    assert s.name == "あい"
+    assert w.rect_of(field.child("error")) is .None
+}
+
+test "a select opens over the page, picks an option and closes" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(s, mut w)
+    let pages = page().child("pages")
+    let .Some(before) = w.rect_of(pages) else { assert false; return }
+    click_on(mut s, mut w, page().child("pick").child("trigger").child("action"))
+    assert s.open
+    let menu = page().child("pick").child("anchor").child("menu")
+    let .Some(after) = w.rect_of(pages) else { assert false; return }
+    // Only the gap above the menu's empty anchor may move the page.
+    assert after.y - before.y <= 6.0
+    click_on(mut s, mut w, menu.index(1).child("item"))
+    assert s.picked == .Some(1) && !s.open
+    assert w.rect_of(menu) is .None
+}
+
+test "a dialog blocks the page and closes with Escape or a click outside" {
+    let s = App { dialog: true }
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(s, mut w)
+    click_on(mut s, mut w, ui.key("root").child("dialog").child("center").child("panel").child("yes").child("action"))
+    assert s.hits == 1 && s.dialog
+    let .Some(go) = w.rect_of(page().child("go").child("action")) else { assert false; return }
+    click(mut s, mut w, go.x + 5.0, go.y + 5.0)
+    assert s.hits == 1 && !s.dialog
+    s.dialog = true
+    frame(s, mut w)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.dialog
+}
+
+priv fn pages(at: u64, count: u64) -> str {
+    let out = ""
+    for p in sang.page_window(at, count) {
+        match p {
+            .Some(n) => out.push("${n + 1} ")
+            .None => out.push(".. ")
+        }
+    }
+    out
+}
+
+test "pagination shows the ends, the neighbours and no gap of one page" {
+    assert pages(0, 1) == "1 "
+    assert pages(0, 10) == "1 2 .. 10 "
+    assert pages(4, 12) == "1 .. 4 5 6 .. 12 "
+    assert pages(3, 7) == "1 2 3 4 5 6 7 "
+    assert pages(9, 10) == "1 .. 9 10 "
+}
