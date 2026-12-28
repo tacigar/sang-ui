@@ -16,40 +16,67 @@ pub struct SelectProps {
     pub tone: Tone = .Primary
 }
 
+/// The label above a field, with the space under it. The parts of a field add their own space, not a
+/// `gap`, so that an open popup, which has no height, doesn't move what follows.
+fn field_label<Msg>(mut v: ui.View<Msg>, t: Theme, label: str, bad: bool, required: bool) {
+    v.row("label", ui.Box { gap: 3.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        v.text("text", label, v.style(ui.Style {
+            font: theme_font(t, 12.5, ui.FACE_MEDIUM, .Left)
+            color: .Some(if bad { t.tone(.Error).ink } else { t.palette.text })
+        }))
+        if required { text(mut v, t, "star", "*", variant: .BodySmall, ink: .Tone(.Error)) }
+    }
+}
+
+/// The error or the help below a field.
+fn field_note<Msg>(mut v: ui.View<Msg>, t: Theme, helper: str, error: str) {
+    if error != "" || helper != "" { v.spacer("note_gap", .Fill, .Fixed { pt: 6.0 }) }
+    if error != "" {
+        text(mut v, t, "error", error, variant: .Caption, ink: .Tone(.Error), fill: true)
+        v.describe_live_polite()
+    } else if helper != "" {
+        text(mut v, t, "helper", helper, variant: .Caption, ink: .Muted, fill: true)
+    }
+}
+
+/// The box of a field. `lit` gives it the tone's border, as when its menu is open.
+fn field_style(t: Theme, tone: Tone, empty: bool, bad: bool, lit: bool, right: f32, id: ui.Id) -> ui.Style {
+    let c = t.tone(if bad { .Error } else { tone })
+    let strong = bad || lit
+    ui.Style {
+        font: theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
+        pad: ui.Insets { left: 12.0, top: 9.0, right, bottom: 9.0 }
+        radius: t.radius
+        bg: .Some(t.palette.paper)
+        hover_bg: .Some(t.palette.paper)
+        color: .Some(if empty { t.palette.muted } else { t.palette.text })
+        caret_ink: .Some(c.ink)
+        border_w: if strong { 1.5 } else { 1.0 }
+        border: .Some(if strong { c.main } else { t.palette.divider })
+        hover_border: .Some(if strong { c.main } else { t.palette.muted })
+        pressed_border: .Some(c.main)
+        focus_for: id
+    }
+}
+
+/// An ornament at the right end of a field.
+fn field_icon<Msg>(mut v: ui.View<Msg>, t: Theme, name: str) {
+    v.row("ornament", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        v.spacer("lead", .Fill, .Fixed { pt: 0.0 })
+        icon(mut v, "icon", name, 14.0, t.palette.muted)
+    }
+}
+
 /// A labelled single-line text field. While empty, it shows its label in grey: `ui` uses one string
 /// as both the hint and the name for screen readers. The editable node is `key/input`.
 pub fn text_field<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, value: str, send: |move str| -> Msg, p: FieldProps = FieldProps {}) {
     let bad = p.error != ""
-    let c = t.tone(if bad { .Error } else { p.tone })
-    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
-        v.row("label", ui.Box { gap: 3.0 }) { mut v =>
-            v.text("text", label, v.style(ui.Style {
-                font: theme_font(t, 12.5, ui.FACE_MEDIUM, .Left)
-                color: .Some(if bad { c.ink } else { t.palette.text })
-            }))
-            if p.required { text(mut v, t, "star", "*", variant: .BodySmall, ink: .Tone(.Error)) }
-        }
-        let id = v.scope_id().child("input")
-        let st = v.style(ui.Style {
-            font: theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
-            pad: ui.Insets.xy(12.0, 9.0)
-            radius: t.radius
-            bg: .Some(t.palette.paper)
-            color: .Some(if value == "" { t.palette.muted } else { t.palette.text })
-            caret_ink: .Some(c.ink)
-            border_w: if bad { 1.5 } else { 1.0 }
-            border: .Some(if bad { c.main } else { t.palette.divider })
-            hover_border: .Some(if bad { c.main } else { t.palette.muted })
-            pressed_border: .Some(c.main)
-            focus_for: id
-        })
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, p.required)
+        let st = v.style(field_style(t, p.tone, value == "", bad, false, 12.0, v.scope_id().child("input")))
         v.field("input", label, value, .{ h: .Fixed { pt: 38.0 }, style: st }, |move s| send(move s))
-        if bad {
-            text(mut v, t, "error", p.error, variant: .Caption, ink: .Tone(.Error), fill: true)
-            v.describe_live_polite()
-        } else if p.helper != "" {
-            text(mut v, t, "helper", p.helper, variant: .Caption, ink: .Muted, fill: true)
-        }
+        field_note(mut v, t, p.helper, p.error)
     }
 }
 
@@ -244,80 +271,47 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, t: Theme, key: str, label: st
 }
 
 /// A dropdown. The caller owns `open`: `toggle` flips it, and `pick` should also close it.
-/// The trigger is `key/trigger/action`; options are `key/anchor/menu/<index>/item`.
+/// Up, Down, Home and End on the focused trigger choose an option directly.
+/// The trigger is `key/trigger/action`; options are `key/popup/panel/<index>/item`.
 pub fn select<Msg: std.Clone>(
     mut v: ui.View<Msg>, t: Theme, key: str, label: str, options: [str], selected: Option<u64>, open: bool,
     move toggle: Msg, pick: |u64| -> Msg, p: SelectProps = SelectProps {},
 ) {
     let bad = p.error != ""
-    let c = t.tone(if bad { .Error } else { p.tone })
-    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
-        v.text("label", label, v.style(ui.Style {
-            font: theme_font(t, 12.5, ui.FACE_MEDIUM, .Left)
-            color: .Some(if bad { c.ink } else { t.palette.text })
-        }))
-        if open { v.key(.Escape, ui.Mods {}, toggle.clone()) }
+    let n = options.len()
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, false)
         v.stack("trigger", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
             let id = v.scope_id().child("action")
-            let chosen = selected is .Some(ix) && ix < options.len()
-            let st = v.style(ui.Style {
-                font: theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
-                pad: ui.Insets { left: 12.0, top: 9.0, right: 34.0, bottom: 9.0 }
-                radius: t.radius
-                bg: .Some(t.palette.paper)
-                hover_bg: .Some(t.palette.paper)
-                color: .Some(if chosen { t.palette.text } else { t.palette.muted })
-                border_w: if bad || open { 1.5 } else { 1.0 }
-                border: .Some(if bad || open { c.main } else { t.palette.divider })
-                hover_border: .Some(if bad || open { c.main } else { t.palette.muted })
-                focus_for: id
-            })
-            if selected is .Some(ix) && ix < options.len() {
-                v.button_box("action", options[ix], .Fill, .Fill, st, move toggle)
+            let chosen = selected is .Some(ix) && ix < n
+            let st = v.style(field_style(t, p.tone, !chosen, bad, open, 34.0, id))
+            if selected is .Some(ix) && ix < n {
+                v.button_box("action", options[ix], .Fill, .Fill, st, toggle.clone())
             } else {
-                v.button_box("action", p.placeholder, .Fill, .Fill, st, move toggle)
+                v.button_box("action", p.placeholder, .Fill, .Fill, st, toggle.clone())
             }
             v.describe(if open { ui.EXPANDED } else { 0u8 }, label)
-            v.row("chevron", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-                v.decorative()
-                v.spacer("lead", .Fill, .Fixed { pt: 0.0 })
-                icon(mut v, "icon", if open { "chevron.up" } else { "chevron.down" }, 14.0, t.palette.muted)
-            }
-        }
-        if open && options.len() > 0 {
-            // No height of its own, so the menu floats over what follows instead of pushing it down.
-            v.col("anchor", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
-                let menu = v.style(ui.Style {
-                    pad: ui.Insets.all(5.0), radius: t.radius, bg: .Some(t.palette.paper)
-                    border_w: 1.0, border: .Some(t.palette.divider)
-                    shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.22
-                    overlay: true, blocks_input: false, fade_enter: true
-                })
-                v.col("menu", ui.Box { gap: 2.0, style: menu }) { mut v =>
-                    for i in 0..options.len() {
-                        let is_sel = selected is .Some(ix) && ix == i
-                        v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
-                            let s = t.tone(p.tone)
-                            let item = v.style(ui.Style {
-                                font: theme_font(t, 14.0, if is_sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Left)
-                                pad: ui.Insets.xy(9.0, 7.0)
-                                radius: t.radius * 0.75
-                                bg: .Some(if is_sel { s.soft } else { ui.Color.clear() })
-                                hover_bg: .Some(if is_sel { s.soft_hover } else { tint(t, 0.06) })
-                                color: .Some(if is_sel { s.ink } else { t.palette.text })
-                                focus_for: v.scope_id().child("item")
-                            })
-                            v.button_box("item", options[i], .Fill, .Fill, item, pick(i))
-                            v.describe(if is_sel { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                        }
-                    }
+            if n > 0 {
+                let (up, down): (u64, u64) = match selected {
+                    .Some(ix) => (if ix > 0 { std.num.min<u64>(ix, n) - 1 } else { 0 }, std.num.min<u64>(ix + 1, n - 1))
+                    .None => (n - 1, 0)
                 }
+                v.on_key(.Up, ui.Mods {}, pick(up))
+                v.on_key(.Down, ui.Mods {}, pick(down))
+                v.on_key(.Home, ui.Mods {}, pick(0))
+                v.on_key(.End, ui.Mods {}, pick(n - 1))
             }
+            field_icon(mut v, t, if open { "chevron.up" } else { "chevron.down" })
         }
-        if bad {
-            text(mut v, t, "error", p.error, variant: .Caption, ink: .Tone(.Error), fill: true)
-        } else if p.helper != "" {
-            text(mut v, t, "helper", p.helper, variant: .Caption, ink: .Muted, fill: true)
+        if open && n > 0 {
+            v.key(.Escape, ui.Mods {}, toggle.clone())
+            v.key(.Tab, ui.Mods {}, toggle.clone())
+            let panel = popup(mut v, t, .{}, move toggle)
+            for i in 0..n {
+                v.row_ix(i, ui.Box {}) { mut v => option_row(mut v, t, p.tone, options[i], selected == .Some(i), false, pick(i)) }
+            }
+            popup_end(mut v, move panel)
         }
+        field_note(mut v, t, p.helper, p.error)
     }
 }

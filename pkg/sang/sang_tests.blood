@@ -3,13 +3,14 @@ namespace sang.tests
 const TONES: [sang.Tone; 7] = [.Primary, .Secondary, .Success, .Info, .Warning, .Error, .Neutral]
 const OPTIONS: [str; 3] = ["One", "Two", "Three"]
 
-@derive(Eq) enum Msg { Hit, Toggle, Pick(u64), Slide(f32), Type(str), Close }
+@derive(Eq) enum Msg { Hit, Toggle, Check, Pick(u64), Slide(f32), Type(str), Close }
 
 struct App {
     hits: u64 = 0
     disabled: bool = false
     loading: bool = false
     open: bool = false
+    checked: bool = false
     picked: Option<u64> = .None
     level: f32 = 50.0
     name: str = ""
@@ -21,7 +22,7 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.col("page", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             sang.button(mut v, t, "go", "Go", .Hit, disabled: s.disabled, loading: s.loading, start_icon: "plus")
-            sang.checkbox(mut v, t, "check", "Check", sang.Check.of(s.open), .Toggle, disabled: s.disabled)
+            sang.checkbox(mut v, t, "check", "Check", sang.Check.of(s.checked), .Check, disabled: s.disabled)
             sang.slider(mut v, t, "level", "Level", s.level, |x| .Slide(x), step: 5.0, disabled: s.disabled)
             sang.text_field(mut v, t, "name", "Name", s.name, |move x| .Type(move x), error: if s.name == "" { "Required" } else { "" })
             sang.select(mut v, t, "pick", "Pick", OPTIONS, s.picked, s.open, .Toggle, |i| .Pick(i))
@@ -37,6 +38,7 @@ priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .Hit => s.hits += 1
         .Toggle => s.open = !s.open
+        .Check => s.checked = !s.checked
         .Pick(i) => { s.picked = .Some(i); s.open = false }
         .Slide(x) => s.level = x
         .Type(x) => s.name = move x
@@ -113,11 +115,11 @@ test "a checkbox reports its state to screen readers and ignores clicks when dis
     let box = page().child("check").child("action")
     click_on(mut s, mut w, box)
     let .Some(n) = w.a11y.node(box) else { assert false; return }
-    assert s.open && (n.flags & ui.CHECKED) != 0
+    assert s.checked && (n.flags & ui.CHECKED) != 0
     s.disabled = true
     frame(s, mut w)
     click_on(mut s, mut w, box)
-    assert s.open
+    assert s.checked
 }
 
 test "a slider follows the pointer and the keyboard, in steps, within its range" {
@@ -172,10 +174,9 @@ test "a select opens over the page, picks an option and closes" {
     let .Some(before) = w.rect_of(pages) else { assert false; return }
     click_on(mut s, mut w, page().child("pick").child("trigger").child("action"))
     assert s.open
-    let menu = page().child("pick").child("anchor").child("menu")
+    let menu = page().child("pick").child("popup").child("panel")
     let .Some(after) = w.rect_of(pages) else { assert false; return }
-    // Only the gap above the menu's empty anchor may move the page.
-    assert after.y - before.y <= 6.0
+    assert after.y == before.y
     click_on(mut s, mut w, menu.index(1).child("item"))
     assert s.picked == .Some(1) && !s.open
     assert w.rect_of(menu) is .None

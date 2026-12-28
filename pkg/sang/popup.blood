@@ -1,0 +1,63 @@
+/// Things that float over the page: menus, tooltips, drawers and autocomplete.
+namespace sang
+
+/// The state of a menu or autocomplete, owned by the caller: whether it is open, and the entry that
+/// the arrow keys have reached. Store what `send` gives you, and go back to `Popup {}` on a pick.
+@derive(Copy, Eq, Show)
+pub struct Popup {
+    pub open: bool = false
+    pub at: Option<u64> = .None
+}
+
+pub fn Popup.shown() -> Popup { Popup { open: true } }
+
+@derive(Copy)
+struct PanelSpec {
+    w: ui.Sizing = .Fill
+    /// Line the panel up with the right edge of what it belongs to, and let it grow to the left.
+    align_end: bool = false
+}
+
+/// A floating panel under the element before it, taking no room itself. Under the panel lies a layer
+/// larger than any window that sends `close`, so a click anywhere else in the same scroll area
+/// closes it. Draw the content next, then call `popup_end`.
+fn popup<Msg>(mut v: ui.View<Msg>, t: Theme, p: PanelSpec, move close: Msg) -> (ui.Group, ui.Group) {
+    let anchor = v.open_col("popup", ui.Box { h: .Fixed { pt: 0.0 }, align: if p.align_end { .End } else { .Start } })
+    v.col("outside", ui.Box { h: .Fixed { pt: 0.0 }, align: .Center, justify: .Center }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+        v.rect("layer", ui.Box { w: .Fixed { pt: 16000.0 }, h: .Fixed { pt: 16000.0 }, style: st })
+        v.on_click(move close)
+        v.decorative()
+    }
+    v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+    let st = v.style(ui.Style {
+        radius: t.radius, bg: .Some(t.palette.paper)
+        border_w: 1.0, border: .Some(t.palette.divider)
+        shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.22
+        overlay: true, blocks_input: false, fade_enter: true
+    })
+    let panel = v.open_col("panel", ui.Box { w: p.w, gap: 2.0, pad: ui.Insets.all(5.0), style: st })
+    (move anchor, move panel)
+}
+
+fn popup_end<Msg>(mut v: ui.View<Msg>, move g: (ui.Group, ui.Group)) {
+    let (anchor, panel) = move g
+    v.end(move panel)
+    v.end(move anchor)
+}
+
+/// One line of a popup: `item`, inside the caller's row.
+fn option_row<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, selected: bool, lit: bool, move msg: Msg) {
+    let c = t.tone(tone)
+    let st = v.style(ui.Style {
+        font: theme_font(t, 14.0, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Left)
+        pad: ui.Insets.xy(9.0, 7.0)
+        radius: t.radius * 0.75
+        bg: .Some(if selected { c.soft } else if lit { tint(t, 0.08) } else { ui.Color.clear() })
+        hover_bg: .Some(if selected { c.soft_hover } else { tint(t, 0.08) })
+        color: .Some(if selected { c.ink } else { t.palette.text })
+        focus_for: v.scope_id().child("item")
+    })
+    v.button_box("item", label, .Fill, .Fixed { pt: 34.0 }, st, move msg)
+    v.describe(if selected || lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
