@@ -1,0 +1,10 @@
+/// `sang`: a themeable component library on top of Blood's official `ui` package.
+Package {
+    name: "sang"
+    caps: []
+    deps: [
+        Dep { name: "color", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

@@ -1,0 +1,209 @@
+/// Design tokens: every component reads its colours, radius and type from a `sang.Theme` value.
+namespace sang
+
+@derive(Copy, Eq, Show) pub enum Mode { Light, Dark }
+
+/// The role a colour plays. Components take a `Tone`, never a raw colour.
+@derive(Copy, Eq, Show) pub enum Tone { Primary, Secondary, Success, Info, Warning, Error, Neutral }
+
+@derive(Copy, Eq, Show) pub enum Size { Sm, Md, Lg }
+
+/// One seed colour per tone. Hover, pressed, soft and text colours are derived from it.
+@derive(Copy)
+pub struct Palette {
+    pub primary: ui.Color
+    pub secondary: ui.Color
+    pub success: ui.Color
+    pub info: ui.Color
+    pub warning: ui.Color
+    pub error: ui.Color
+    pub neutral: ui.Color
+    pub background: ui.Color
+    pub paper: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub divider: ui.Color
+}
+
+@derive(Copy)
+pub struct Theme {
+    pub mode: Mode
+    pub palette: Palette
+    /// Corner radius of controls, in points. Surfaces use 1.5 times this.
+    pub radius: f32 = 8.0
+    /// Multiplies every font size.
+    pub font_scale: f32 = 1.0
+}
+
+/// The colours a component needs to draw one tone.
+@derive(Copy)
+pub struct ToneSet {
+    /// Fill of a contained component.
+    pub main: ui.Color
+    /// Text and icons on `main`.
+    pub on: ui.Color
+    pub hover: ui.Color
+    pub pressed: ui.Color
+    /// `paper` tinted with `main`, for soft fills and for hover on clear components.
+    pub soft: ui.Color
+    pub soft_hover: ui.Color
+    pub soft_pressed: ui.Color
+    /// The tone as text on `soft` or `background`, at 4.5:1 contrast or better.
+    pub ink: ui.Color
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn Theme.light() -> Theme {
+    Theme {
+        mode: .Light
+        palette: Palette {
+            primary: rgb(0xc81e3au32)
+            secondary: rgb(0x6d3fc0u32)
+            success: rgb(0x1f7a3du32)
+            info: rgb(0x1565c0u32)
+            warning: rgb(0xb45309u32)
+            error: rgb(0xb91c1cu32)
+            neutral: rgb(0x52525bu32)
+            background: rgb(0xf7f7f8u32)
+            paper: rgb(0xffffffu32)
+            text: rgb(0x18181bu32)
+            muted: rgb(0x5f5f69u32)
+            divider: rgb(0xdedee3u32)
+        }
+    }
+}
+
+pub fn Theme.dark() -> Theme {
+    Theme {
+        mode: .Dark
+        palette: Palette {
+            primary: rgb(0xf0647au32)
+            secondary: rgb(0xb69cf2u32)
+            success: rgb(0x6fcf8bu32)
+            info: rgb(0x7ab8f5u32)
+            warning: rgb(0xe9b25cu32)
+            error: rgb(0xf58a84u32)
+            neutral: rgb(0xa1a1aau32)
+            background: rgb(0x111113u32)
+            paper: rgb(0x1b1b1fu32)
+            text: rgb(0xf4f4f5u32)
+            muted: rgb(0xa8a8b3u32)
+            divider: rgb(0x34343bu32)
+        }
+    }
+}
+
+pub fn Theme.with_primary(t: Theme, c: ui.Color) -> Theme {
+    Theme { palette: Palette { primary: c, ..t.palette }, ..t }
+}
+
+pub fn Theme.with_radius(t: Theme, radius: f32) -> Theme { Theme { radius: ui.nonneg_f32(radius), ..t } }
+
+pub fn Theme.with_font_scale(t: Theme, scale: f32) -> Theme {
+    Theme { font_scale: if scale > 0.0 && std.f32.is_finite(scale) { scale } else { 1.0 }, ..t }
+}
+
+pub fn Theme.is_dark(t: Theme) -> bool { t.mode is .Dark }
+
+/// WCAG contrast ratio of two opaque colours, from 1 to 21.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f64 {
+    color.contrast_ratio(color.Rgb.new(a.r, a.g, a.b), color.Rgb.new(b.r, b.g, b.b))
+}
+
+/// Moves `c` toward `pole` until it reads at 4.5:1 on both `x` and `y`.
+priv fn readable(c: ui.Color, pole: ui.Color, x: ui.Color, y: ui.Color) -> ui.Color {
+    for i in 0..10u64 {
+        let next = ui.Color.mix_srgb(c, pole, i.to_f32() * 0.1)
+        if contrast(next, x) >= 4.5 && contrast(next, y) >= 4.5 { return next }
+    }
+    pole
+}
+
+pub fn Theme.seed(t: Theme, tone: Tone) -> ui.Color {
+    match tone {
+        .Primary => t.palette.primary
+        .Secondary => t.palette.secondary
+        .Success => t.palette.success
+        .Info => t.palette.info
+        .Warning => t.palette.warning
+        .Error => t.palette.error
+        .Neutral => t.palette.neutral
+    }
+}
+
+/// Derives the full colour set of `tone`. Works for any seed, so a custom primary stays readable.
+pub fn Theme.tone(t: Theme, tone: Tone) -> ToneSet {
+    let main = t.seed(tone)
+    let white = rgb(0xffffffu32)
+    let black = rgb(0x111113u32)
+    let on = if contrast(main, white) >= contrast(main, black) { white } else { black }
+    // Shift away from the text on top, so that hovering never lowers contrast.
+    let away = if on == white { black } else { white }
+    // Mixed in sRGB over paper: a translucent fill would blend in linear light and look grey.
+    let soft = ui.Color.over_srgb(t.palette.paper, main, 0.12)
+    let ink = readable(main, t.palette.text, soft, t.palette.background)
+    ToneSet {
+        main
+        on
+        hover: ui.Color.mix_srgb(main, away, 0.12)
+        pressed: ui.Color.mix_srgb(main, away, 0.22)
+        soft
+        soft_hover: ui.Color.over_srgb(t.palette.paper, main, 0.18)
+        soft_pressed: ui.Color.over_srgb(t.palette.paper, main, 0.26)
+        ink
+    }
+}
+
+/// A font at `pt` points times the theme's scale.
+fn theme_font(t: Theme, pt: f32, face: u8, align: ui.TextAlign) -> ui.Font {
+    ui.Font.aligned(pt * t.font_scale, face, align)
+}
+
+/// `paper` shaded with the text colour, for hover fills and placeholders. Opaque for the same
+/// reason as `ToneSet.soft`.
+fn tint(t: Theme, amount: f32) -> ui.Color { ui.Color.over_srgb(t.palette.paper, t.palette.text, amount) }
+
+/// Top and bottom padding that centres one line of `pt` text in a control `h` points tall.
+fn line_pad(t: Theme, h: f32, pt: f32) -> f32 { ui.nonneg_f32((h - pt * t.font_scale * 1.3) * 0.5) }
+
+/// Opacity shared by every disabled form control.
+const DISABLED_ALPHA: f32 = 0.42
+
+@derive(Copy, Eq, Show)
+pub enum TextVariant { H1, H2, H3, Title, Body, BodySmall, Caption, Overline }
+
+@derive(Copy, Eq, Show) pub enum Ink { Default, Muted, Tone(Tone) }
+
+@derive(Copy)
+pub struct TextProps {
+    pub variant: TextVariant = .Body
+    pub ink: Ink = .Default
+    pub align: ui.TextAlign = .Left
+    /// Take the parent's width and wrap inside it.
+    pub fill: bool = false
+}
+
+pub fn Theme.font(t: Theme, variant: TextVariant, align: ui.TextAlign) -> ui.Font {
+    match variant {
+        .H1 => theme_font(t, 32.0, ui.FACE_BOLD, align)
+        .H2 => theme_font(t, 24.0, ui.FACE_SEMIBOLD, align)
+        .H3 => theme_font(t, 18.0, ui.FACE_SEMIBOLD, align)
+        .Title => theme_font(t, 15.0, ui.FACE_SEMIBOLD, align)
+        .Body => theme_font(t, 14.0, ui.FACE_REGULAR, align)
+        .BodySmall => theme_font(t, 13.0, ui.FACE_REGULAR, align)
+        .Caption => theme_font(t, 12.0, ui.FACE_REGULAR, align)
+        .Overline => theme_font(t, 11.0, ui.FACE_SEMIBOLD, align)
+    }
+}
+
+pub fn text<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, content: str, p: TextProps = TextProps {}) {
+    let c = match p.ink {
+        .Default => t.palette.text
+        .Muted => t.palette.muted
+        .Tone(tone) => t.tone(tone).ink
+    }
+    let st = v.style(ui.Style { font: t.font(p.variant, p.align), color: .Some(c) })
+    v.text_box(key, content, if p.fill { .Fill } else { .Hug }, .Hug, st)
+    if p.variant is .H1 | .H2 | .H3 { v.describe_heading() }
+}
