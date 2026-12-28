@@ -53,6 +53,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `theme` | `Theme`, `text` |
 | `button` | `button`, `icon_button` |
 | `input` | `text_field`, `select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
+| `area` | `text_area`, with its state `TextArea` |
 | `date` | `date_field`, `calendar` |
 | `time` | `time_field`, `clock` |
 | `dial` | `dial`, the clock face of `time_field` with `face: .Dial` |
@@ -67,6 +68,9 @@ as in `ui`: a component draws the value it is given and sends a message.
 
 - Icon names are SF Symbols, which only macOS has. Other systems need a mapping.
 - An empty text field shows its label as the hint. `ui` has one string for both, so there is no separate placeholder.
+- `text_area` has a fixed width and grows with its text: `ui` doesn't tell a component how wide it is. Line ends in pasted
+  text become spaces, because `ui` removes them before a component sees the text. Screen readers get its name and
+  selection, not all of its text.
 - Menus, dropdowns, calendars and tooltips always open downwards, even at the bottom of the window. `ui` doesn't tell a
   component where it is.
 - A click outside an open menu, dropdown or calendar closes it only within the same scroll area. A click elsewhere, such

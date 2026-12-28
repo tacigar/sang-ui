@@ -1,0 +1,169 @@
+namespace sang.area_tests
+
+enum Msg { Edit(sang.AreaEdit) }
+
+struct App { a: sang.TextArea, sent: u64 = 0 }
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    sang.text_area(mut v, sang.Theme.light(), "it", "Notes", s.a, |move e| .Edit(move e), placeholder: "Write here", width: 200.0)
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Edit(e) => { s.sent += 1; s.a.apply(move e) } }
+    move cmds
+}
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn start(text: str) -> (App, ui.Scene<Msg>) {
+    let s = App { a: sang.TextArea.new(text) }
+    let w = ui.Scene.open<Msg>(64, 500.0, 400.0)
+    frame(s, mut w)
+    w.input_with(mut s, .Focus { id: input() }, draw, on)
+    frame(s, mut w)
+    (move s, move w)
+}
+
+priv fn input() -> ui.Id { ui.key("it").child("box").child("input") }
+
+priv fn send(mut s: App, mut w: ui.Scene<Msg>, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    frame(s, mut w)
+}
+
+priv fn key(mut s: App, mut w: ui.Scene<Msg>, k: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { send(mut s, mut w, .Key { key: k, mods }) }
+
+priv fn commit(mut s: App, mut w: ui.Scene<Msg>, text: str) { send(mut s, mut w, .Commit { text: text.clone() }) }
+
+/// Ten points a character.
+priv fn lines(text: str, width: f32) -> str {
+    let out = ""
+    for l in sang.area_lines(text, width, sang.CharWidths { other: 10.0 }) { out.push("[${text[l.start..l.end]}]") }
+    out
+}
+
+test "lines break at spaces, inside long words, and between Japanese characters" {
+    assert lines("one two three", 80.0) == "[one two ][three]"
+    assert lines("abcdefghij", 40.0) == "[abcd][efgh][ij]"
+    assert lines("a\n\nb\n", 80.0) == "[a][][b][]"
+    assert lines("", 80.0) == "[]"
+    assert lines("日本語の文章", 40.0) == "[日本語の][文章]"
+    assert lines("日本語。です", 30.0) == "[日本][語。で][す]"
+    assert lines("ああ「いい", 30.0) == "[ああ][「いい]"
+}
+
+test "typing, new lines and an input method all end up in the text" {
+    let (s, w) = start("")
+    commit(mut s, mut w, "a")
+    key(mut s, mut w, .Space)
+    key(mut s, mut w, .Enter)
+    send(mut s, mut w, .Preedit { text: "にほん", cursor_start: 9, cursor_end: 9 })
+    assert s.a.text == "a \n" && s.a.composing == "にほん"
+    commit(mut s, mut w, "日本")
+    assert s.a.text == "a \n日本" && s.a.composing == "" && s.a.caret == s.a.text.len()
+}
+
+test "the candidates of an input method appear at the caret, on its line" {
+    let (s, w) = start("one\ntwo")
+    let .Some(r) = w.rect_of(input()) else { assert false; return }
+    let shown = w.slab.shown.ime_cursor
+    assert shown.active == 1
+    let second = shown.y - r.y
+    assert second > 20.0 && shown.x - r.x > 20.0
+    key(mut s, mut w, .Up)
+    assert s.a.caret == 3
+    assert w.slab.shown.ime_cursor.y - r.y < second - 10.0
+}
+
+test "Up and Down keep their column across a short line" {
+    let (s, w) = start("abcdef\nab\nabcdef")
+    key(mut s, mut w, .Up)
+    assert s.a.caret == 9
+    key(mut s, mut w, .Up)
+    assert s.a.caret == 6
+    key(mut s, mut w, .Up)
+    assert s.a.caret == 0
+    key(mut s, mut w, .Down, ui.Mods { shift: true })
+    assert s.a.anchor == 0 && s.a.caret == 7
+}
+
+test "keys delete, select and move over whole characters" {
+    let (s, w) = start("ab👨‍👩‍👧")
+    key(mut s, mut w, .Backspace)
+    assert s.a.text == "ab"
+    key(mut s, mut w, .Left, ui.Mods { shift: true })
+    commit(mut s, mut w, "x")
+    assert s.a.text == "ax"
+    key(mut s, mut w, .Home)
+    key(mut s, mut w, .Delete)
+    assert s.a.text == "x" && s.a.caret == 0
+    key(mut s, mut w, .Backspace)
+    assert s.a.text == "x"
+}
+
+test "a click puts the caret there, and a drag selects until the button is up" {
+    let (s, w) = start("one two\nthree")
+    let .Some(r) = w.rect_of(input()) else { assert false; return }
+    send(mut s, mut w, .Down { x: r.x + 13.0, y: r.y + 12.0 })
+    assert s.a.caret == 0 && s.a.anchor == 0
+    send(mut s, mut w, .Move { x: r.x + 190.0, y: r.y + 33.0 })
+    assert s.a.anchor == 0 && s.a.caret == 13
+    send(mut s, mut w, .Up { x: r.x + 190.0, y: r.y + 33.0 })
+    let sent = s.sent
+    send(mut s, mut w, .Move { x: r.x + 40.0, y: r.y + 12.0 })
+    assert s.sent == sent && s.a.caret == 13
+}
+
+test "two clicks take a word, and three its line" {
+    let (s, w) = start("one two\nthree")
+    let .Some(r) = w.rect_of(input()) else { assert false; return }
+    for want in ["", "one", "one two"] {
+        send(mut s, mut w, .Down { x: r.x + 20.0, y: r.y + 12.0 })
+        send(mut s, mut w, .Up { x: r.x + 20.0, y: r.y + 12.0 })
+        assert s.a.selected() == want
+    }
+}
+
+test "copying keeps line ends, cutting deletes, and pasting replaces the selection" {
+    let cmd = ui.Mods { cmd: true }
+    let (s, w) = start("one\ntwo")
+    key(mut s, mut w, .Char { ch: 'a' }, cmd)
+    assert s.a.selected() == "one\ntwo"
+    key(mut s, mut w, .Char { ch: 'c' }, cmd)
+    assert w.clipboard == "one\ntwo" && s.a.text == "one\ntwo"
+    key(mut s, mut w, .Char { ch: 'x' }, cmd)
+    assert s.a.text == ""
+    key(mut s, mut w, .Char { ch: 'v' }, cmd)
+    assert s.a.text == "one two"
+    key(mut s, mut w, .Char { ch: 'v' }, cmd)
+    assert s.a.text == "one twoone two"
+}
+
+test "undo takes back a run of typing at once, and redo brings it back" {
+    let a = sang.TextArea.new("")
+    for c in ["h", "i", " ", "y", "o"] { a.apply(.Insert(c.clone())) }
+    a.apply(.Undo)
+    assert a.text == "hi "
+    a.apply(.Undo)
+    a.apply(.Undo)
+    assert a.text == ""
+    a.apply(.Undo)
+    a.apply(.Redo)
+    a.apply(.Redo)
+    a.apply(.Redo)
+    assert a.text == "hi yo"
+    a.apply(.Redo)
+    assert a.text == "hi yo"
+}
+
+test "line ends from other systems are cleaned, and offsets never split a character" {
+    let a = sang.TextArea.new("a\r\nb\rc")
+    assert a.text == "a\nb\nc"
+    let b = sang.TextArea.new("あい")
+    b.apply(.Select { anchor: 1, caret: 99, goal: .None })
+    assert b.anchor == 0 && b.caret == 6
+}

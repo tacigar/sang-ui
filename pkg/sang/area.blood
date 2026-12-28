@@ -1,0 +1,444 @@
+/// A text field with several lines.
+///
+/// `ui` can only edit one line, so `text_area` wraps, draws and edits the text itself. It puts an empty `ui` field over
+/// the box, and pads it so that the field's own caret sits where the caret of the text is. That way `ui`
+/// draws the caret, shows the candidates of an input method next to it, and copies and pastes.
+namespace sang
+
+const UNDO_LIMIT: u64 = 200
+
+priv struct AreaPast { text: str, anchor: u64, caret: u64 }
+
+/// The state of a `text_area`. Keep it in your state, and pass each `AreaEdit` to `apply`.
+/// Read `text`, but replace it with `TextArea.new`, which also puts the caret in a valid place.
+pub struct TextArea {
+    pub text: str = ""
+    /// Byte offsets of the selection. The caret is the end that moves.
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// What an input method is composing. It isn't part of `text` yet.
+    pub composing: str = ""
+    priv composing_caret: u64 = 0
+    /// Where Up and Down try to go, in points from the left.
+    priv goal: Option<f32> = .None
+    priv pressed: bool = false
+    priv typing: bool = false
+    priv rev: u64 = 0
+    priv past: Vec<AreaPast> = []
+    priv future: Vec<AreaPast> = []
+}
+
+@derive(Eq) pub enum AreaEdit {
+    /// Replaces the selection.
+    Insert(str)
+    Compose { text: str, caret: u64 }
+    /// Deletes the selection, or if there is none, the text between the caret and `to`.
+    Delete { to: u64 }
+    Select { anchor: u64, caret: u64, goal: Option<f32> }
+    Press { anchor: u64, caret: u64 }
+    Release
+    Undo
+    Redo
+}
+
+/// Text with the caret at its end.
+pub fn TextArea.new(text: str) -> TextArea {
+    let clean = area_clean(text)
+    let end = clean.len()
+    TextArea { text: move clean, anchor: end, caret: end }
+}
+
+pub fn TextArea.selected(a: TextArea) -> str { a.text[a.low()..a.high()].clone() }
+
+fn TextArea.low(a: TextArea) -> u64 { std.num.min<u64>(a.anchor, a.caret) }
+fn TextArea.high(a: TextArea) -> u64 { std.num.max<u64>(a.anchor, a.caret) }
+
+/// `at` moved back to where a character starts.
+fn TextArea.snap(a: TextArea, at: u64) -> u64 { ui.snap_utf8_cluster(std.bytes.of_str(a.text), 0, a.text.len(), at) }
+
+pub fn TextArea.apply(mut a: TextArea, move edit: AreaEdit) {
+    a.rev += 1
+    match move edit {
+        .Insert(x) => {
+            a.composing = ""
+            let clean = area_clean(x)
+            // One undo takes back a run of typing, up to a space or a new line.
+            let run = clean != "" && clean != "\n" && clean != " "
+            let (lo, hi) = (a.low(), a.high())
+            if clean == "" && lo == hi { return }
+            a.splice(lo, hi, clean, run && a.typing && lo == hi)
+            a.typing = run
+        }
+        .Compose { text, caret } => {
+            a.composing = area_clean(text)
+            a.composing_caret = ui.snap_utf8_cluster(std.bytes.of_str(a.composing), 0, a.composing.len(), caret)
+        }
+        .Delete { to } => {
+            let there = a.snap(to)
+            let (lo, hi) = if a.anchor != a.caret { (a.low(), a.high()) } else {
+                (std.num.min<u64>(a.caret, there), std.num.max<u64>(a.caret, there))
+            }
+            a.typing = false
+            if lo != hi { a.splice(lo, hi, "", false) }
+        }
+        .Select { anchor, caret, goal } => {
+            a.place(anchor, caret)
+            a.goal = goal
+        }
+        .Press { anchor, caret } => {
+            a.place(anchor, caret)
+            a.pressed = true
+        }
+        .Release => a.pressed = false
+        .Undo => if a.past.len() > 0 {
+            a.future.push(a.now())
+            a.restore(a.past.pop() ?? a.now())
+        }
+        .Redo => if a.future.len() > 0 {
+            a.past.push(a.now())
+            a.restore(a.future.pop() ?? a.now())
+        }
+    }
+}
+
+fn TextArea.now(a: TextArea) -> AreaPast { AreaPast { text: a.text.clone(), anchor: a.anchor, caret: a.caret } }
+
+fn TextArea.place(mut a: TextArea, anchor: u64, caret: u64) {
+    a.anchor = a.snap(anchor)
+    a.caret = a.snap(caret)
+    a.goal = .None
+    a.typing = false
+}
+
+fn TextArea.restore(mut a: TextArea, move old: AreaPast) {
+    a.text = old.text.clone()
+    a.composing = ""
+    a.place(old.anchor, old.caret)
+}
+
+fn TextArea.splice(mut a: TextArea, lo: u64, hi: u64, new: str, same_step: bool) {
+    if !same_step {
+        if a.past.len() >= UNDO_LIMIT { let _ = a.past.remove(0) ?? a.now() }
+        a.past.push(a.now())
+    }
+    a.future.clear()
+    a.text = "${a.text[0..lo]}${new}${a.text[hi..a.text.len()]}"
+    a.anchor = lo + new.len()
+    a.caret = a.anchor
+    a.goal = .None
+}
+
+/// Every kind of line end becomes `\n`, a tab becomes a space, and other control characters go.
+fn area_clean(text: str) -> str {
+    let out = ""
+    let cr = false
+    for c in text.chars() {
+        let after_cr = cr
+        cr = c == '\r'
+        if c == '\n' && after_cr { continue }
+        if c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 || c == 0x85 { out.push("\n") }
+        else if c == '\t' { out.push(" ") }
+        else if c >= 32 && (c < 127 || c >= 160) { out.push_char(c) }
+    }
+    out
+}
+
+/// A line as shown: bytes `start..end`. `soft` if the text goes on in the next line without a line end.
+@derive(Copy, Eq, Show) pub struct AreaLine { pub start: u64, pub end: u64, pub soft: bool = false }
+
+fn cjk(c: u32) -> bool { (c >= 0x2e80 && c < 0xd800) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xfff0) || (c >= 0x20000 && c < 0x40000) }
+
+/// Whether a line can break between two characters.
+fn can_break(before: u32, after: u32) -> bool {
+    if before == ' ' { return after != ' ' }
+    if before == '-' { return after != ' ' }
+    // Japanese lines don't start with closing punctuation or small kana, or end with an opening bracket.
+    for c in "、。，．・：；？！）」』】〕］｝〉》ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ々".chars() { if c == after { return false } }
+    for c in "（「『【〔［｛〈《".chars() { if c == before { return false } }
+    after != ' ' && (cjk(before) || cjk(after))
+}
+
+/// Breaks `text` into lines of at most `width`, given the widths of its characters.
+/// Spaces at the end of a line may stick out. The last line is empty if the text ends in a line end.
+fn area_lines(text: str, width: f32, wide: CharWidths) -> Vec<AreaLine> {
+    let out: Vec<AreaLine> = []
+    let bytes = std.bytes.of_str(text)
+    let n = text.len()
+    let (start, at, brk): (u64, u64, u64) = (0, 0, 0)
+    let (x, x_brk): (f32, f32) = (0.0, 0.0)
+    let last: u32 = 0
+    while at < n {
+        let c = ui.utf8_scalar(bytes, at, n).0
+        if c == '\n' {
+            out.push(AreaLine { start, end: at })
+            at += 1
+            start = at
+            brk = at
+            x = 0.0
+            last = 0
+            continue
+        }
+        let next = ui.next_utf8_cluster(bytes, at, n)
+        let w = wide.get(text[at..next])
+        if at > start && can_break(last, c) { brk = at; x_brk = x }
+        if x + w > width && at > start && c != ' ' {
+            if brk <= start { brk = at; x_brk = x }
+            out.push(AreaLine { start, end: brk, soft: true })
+            start = brk
+            x -= x_brk
+        }
+        x += w
+        last = c
+        at = next
+    }
+    out.push(AreaLine { start, end: n })
+    out
+}
+
+/// The line that shows the caret when it is at `at`. Where a line wraps, that is the start of the next one.
+fn line_at(lines: [AreaLine], at: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..lines.len() { if lines[i].start <= at { found = i } }
+    found
+}
+
+/// The last place in a line where the caret is still shown on it.
+fn line_end(text: str, l: AreaLine) -> u64 {
+    if l.soft { ui.prev_utf8_cluster(std.bytes.of_str(text), l.start, l.end) } else { l.end }
+}
+
+/// The offset in a line that is closest to `x`.
+fn line_hit(text: str, l: AreaLine, x: f32, wide: CharWidths) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let stop = line_end(text, l)
+    let (at, left): (u64, f32) = (l.start, 0.0)
+    while at < stop {
+        let next = ui.next_utf8_cluster(bytes, at, stop)
+        let w = wide.get(text[at..next])
+        if x < left + w * 0.5 { return at }
+        left += w
+        at = next
+    }
+    at
+}
+
+/// 0 for space, 1 for punctuation, 2 for words.
+fn char_class(c: u32) -> u8 {
+    if c == ' ' || c == '\n' || c == 0x3000 { return 0 }
+    if c < 128 { return if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' { 2 } else { 1 } }
+    if c >= 0x3001 && c <= 0x303f { 1 } else { 2 }
+}
+
+/// Past the next word to the right, or to the start of the one to the left.
+fn word_step(text: str, from: u64, right: bool) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let n = text.len()
+    let at = from
+    let seen: u8 = 0
+    loop {
+        if (right && at >= n) || (!right && at == 0) { return at }
+        let to = if right { ui.next_utf8_cluster(bytes, at, n) } else { ui.prev_utf8_cluster(bytes, 0, at) }
+        let k = char_class(std.text.decode_char(text, if right { at } else { to }).c)
+        if seen != 0 && k != seen { return at }
+        seen = k
+        at = to
+    }
+}
+
+/// The word, space or punctuation around `at`.
+fn word_around(text: str, at: u64) -> (u64, u64) {
+    let bytes = std.bytes.of_str(text)
+    let n = text.len()
+    if n == 0 { return (0, 0) }
+    let lo = if at >= n { ui.prev_utf8_cluster(bytes, 0, n) } else { at }
+    let hi = ui.next_utf8_cluster(bytes, lo, n)
+    let k = char_class(std.text.decode_char(text, lo).c)
+    while lo > 0 {
+        let p = ui.prev_utf8_cluster(bytes, 0, lo)
+        if char_class(std.text.decode_char(text, p).c) != k { break }
+        lo = p
+    }
+    while hi < n {
+        if char_class(std.text.decode_char(text, hi).c) != k { break }
+        hi = ui.next_utf8_cluster(bytes, hi, n)
+    }
+    (lo, hi)
+}
+
+fn area_step(a: TextArea, l: AreaLine, unit: ui.CaretUnit, right: bool) -> u64 {
+    let bytes = std.bytes.of_str(a.text)
+    match unit {
+        .Grapheme => if right { ui.next_utf8_cluster(bytes, a.caret, a.text.len()) } else { ui.prev_utf8_cluster(bytes, 0, a.caret) }
+        .Word => word_step(a.text, a.caret, right)
+        .Line => if right { line_end(a.text, l) } else { l.start }
+    }
+}
+
+/// What a key does. `lines` are those of `a.text`; `x` is where the caret is.
+fn area_key(a: TextArea, lines: [AreaLine], key: ui.KeyIn, mods: ui.Mods, x: f32, wide: CharWidths) -> Option<AreaEdit> {
+    let n = a.text.len()
+    let row = line_at(lines, a.caret)
+    let plain = !mods.cmd && !mods.ctrl && !mods.opt
+    if key is .Enter { return if plain { .Some(.Insert("\n")) } else { .None } }
+    if key is .Space { return if plain { .Some(.Insert(" ")) } else { .None } }
+    if key is .Up || key is .Down {
+        if mods.ctrl { return .None }
+        let down = key is .Down
+        let goal = a.goal ?? x
+        let edge = (down && row + 1 >= lines.len()) || (!down && row == 0)
+        let to = if mods.cmd || edge { if down { n } else { 0 } } else { line_hit(a.text, lines[if down { row + 1 } else { row - 1 }], goal, wide) }
+        return .Some(.Select { anchor: if mods.shift { a.anchor } else { to }, caret: to, goal: if mods.cmd || edge { .None } else { .Some(goal) } })
+    }
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => {
+            // Without Shift, an arrow first goes to the end of the selection.
+            let to = if !extend && a.anchor != a.caret && unit is .Grapheme { if right { a.high() } else { a.low() } } else { area_step(a, lines[row], unit, right) }
+            .Some(.Select { anchor: if extend { a.anchor } else { to }, caret: to, goal: .None })
+        }
+        .Delete { unit, right } => {
+            let to = area_step(a, lines[row], unit, right)
+            // At the edge of a line, there is still the line end to delete.
+            .Some(.Delete { to: if to == a.caret && unit is .Line { area_step(a, lines[row], .Grapheme, right) } else { to } })
+        }
+        .SelectAll => .Some(.Select { anchor: 0, caret: n, goal: .None })
+        .Undo => .Some(.Undo)
+        .Redo => .Some(.Redo)
+        _ => .None
+    }
+}
+
+pub struct AreaProps {
+    pub placeholder: str = ""
+    pub helper: str = ""
+    /// Non-empty: replaces `helper` and turns the field red.
+    pub error: str = ""
+    pub tone: Tone = .Primary
+    pub required: bool = false
+    /// `ui` doesn't tell a component how wide it is, so the box has a fixed width.
+    pub width: f32 = 320.0
+    /// How many lines to show at least. The box grows with the text.
+    pub rows: u64 = 3
+}
+
+/// A labelled text field with several lines. Enter starts a new line; Command-Enter is left for you to bind with `v.key`.
+/// Pass each edit to `TextArea.apply`. The editable node is `key/box/input`.
+/// Copying keeps line ends, but `ui` turns those of pasted text into spaces before they get here.
+pub fn text_area<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, a: TextArea, send: |move AreaEdit| -> Msg, p: AreaProps = AreaProps {}) {
+    let bad = p.error != ""
+    let font = theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
+    let row_h = std.f32.ceil(14.0 * t.font_scale * 1.45)
+    let (left, top): (f32, f32) = (12.0, 9.0)
+    let room = p.width - left * 2.0
+
+    // While an input method is composing, the lines show its text in place of the selection.
+    let busy = a.composing != ""
+    let shown = if busy { "${a.text[0..a.low()]}${a.composing}${a.text[a.high()..a.text.len()]}" } else { a.text.clone() }
+    let caret = if busy { a.low() + a.composing_caret } else { a.caret }
+    let widths = char_widths(mut v, shown, font)
+    let lines = area_lines(shown, room, widths)
+    let row = line_at(lines, caret)
+    let x = reach(mut v, shown[lines[row].start..caret], font)
+    let count = std.num.max<u64>(lines.len(), p.rows)
+    let height = count.to_f32() * row_h + top * 2.0
+
+    v.col(key, ui.Box { w: .Fixed { pt: p.width } }) { mut v =>
+        field_label(mut v, t, label, bad, p.required)
+        v.stack("box", ui.Box { h: .Fixed { pt: height } }) { mut v =>
+            let y = top + row.to_f32() * row_h
+            let look = field_style(t, p.tone, true, bad, false, 0.0, v.scope_id().child("input"))
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear())
+                pad: ui.Insets { left: left + x, top: y, right: 1.0, bottom: height - y - row_h }, ..look
+            })
+            // The field holds the selection, so that `ui` can copy it.
+            let f = ui.TextField { value: a.selected(), rev: a.rev, selection: ui.FieldSelection { anchor: 0, caret: a.high() - a.low() } }
+            v.text_field("input", label, f, .{ h: .Fill, style: st }, |move c| send(.Insert(c.text.clone())))
+            v.on_input(|move e| {
+                match e.kind {
+                    .Text { text } => .Send(send(.Insert(text.clone())))
+                    .Composing { text, caret } => .Send(send(.Compose { text: text.clone(), caret }))
+                    .Key { key, .. } => match area_key(a, lines, key, e.mods, x, widths) {
+                        .Some(edit) => .Send(send(move edit))
+                        .None => .Pass
+                    }
+                    .Down { button, clicks } => {
+                        if !(button is .Left) || busy { return .Pass }
+                        let at = area_hit(a.text, lines, e.x - left, (e.y - top) / row_h, widths)
+                        let (lo, hi) = if clicks == 2 { word_around(a.text, at) } else if clicks >= 3 { let l = lines[line_at(lines, at)]; (l.start, l.end) } else { (at, at) }
+                        .Send(send(.Press { anchor: if e.mods.shift { a.anchor } else { lo }, caret: hi }))
+                    }
+                    .Move => {
+                        if !a.pressed || busy { return .Pass }
+                        let at = area_hit(a.text, lines, e.x - left, (e.y - top) / row_h, widths)
+                        if at == a.caret { .Take } else { .Send(send(.Select { anchor: a.anchor, caret: at, goal: .None })) }
+                    }
+                    .Up { .. } | .Cancel => if a.pressed { .Send(send(.Release)) } else { .Pass }
+                    _ => .Pass
+                }
+            })
+            v.col("lines", ui.Box { h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let ink = v.style(ui.Style { font, color: .Some(t.palette.text) })
+                for i in 0..lines.len() {
+                    let l = lines[i]
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: row_h }, align: .Center }) { mut v =>
+                        let mark = if busy { (a.low(), a.low() + a.composing.len()) } else { (a.low(), a.high()) }
+                        let (lo, hi) = (std.num.max<u64>(mark.0, l.start), std.num.min<u64>(mark.1, l.end))
+                        // A selected line end shows as a narrow block.
+                        let ends = !busy && !l.soft && mark.0 <= l.end && mark.1 > l.end
+                        if lo < hi || ends {
+                            let from = reach(mut v, shown[l.start..lo], font)
+                            let to = reach(mut v, shown[l.start..std.num.max<u64>(lo, hi)], font) + (if ends { 5.0 } else { 0.0 })
+                            let c = t.tone(p.tone)
+                            let at = if busy { ui.Rect.new(from, row_h - 2.0, to - from, 1.5) } else { ui.Rect.new(from, 0.0, to - from, row_h) }
+                            let _ = v.paint_rect(ui.PaintRect { at, fill: if busy { c.ink } else { c.soft_hover } })
+                        }
+                        if l.end > l.start { v.text("text", shown[l.start..l.end], ink) }
+                    }
+                }
+            }
+            if shown == "" && p.placeholder != "" {
+                v.col("hint", ui.Box { h: .Fill, pad: ui.Insets { left, top: top + (row_h - 14.0 * t.font_scale * 1.2) * 0.5, right: left, bottom: 0.0 } }) { mut v =>
+                    v.text_box("text", p.placeholder, .Fill, .Hug, v.style(ui.Style { font, color: .Some(t.palette.muted) }))
+                }
+            }
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}
+
+/// The offset closest to a point, where `row` counts lines from the top.
+fn area_hit(text: str, lines: [AreaLine], x: f32, row: f32, wide: CharWidths) -> u64 {
+    let i = if row <= 0.0 { 0 } else { std.num.min<u64>(row.to_u64(), lines.len() - 1) }
+    line_hit(text, lines[i], x, wide)
+}
+
+/// How far along a line `text`, its beginning, reaches. Measured as if the line goes on: see `char_widths`.
+fn reach<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
+    if text == "" { return 0.0 }
+    let bytes = std.bytes.of_str(text)
+    let last = ui.prev_utf8_cluster(bytes, 0, text.len())
+    if !cjk(ui.utf8_scalar(bytes, last, text.len()).0) { return v.measure_text(text, font) }
+    v.measure_text("${text}あ", font) - v.measure_text("あ", font)
+}
+
+/// The width of each character in a text. Handlers can't measure, so they get this.
+struct CharWidths { of: std.Map<str, f32> = std.Map.new<str, f32>(), other: f32 = 0.0 }
+
+fn CharWidths.get(w: CharWidths, c: str) -> f32 { w.of.lookup_str(c) ?? w.other }
+
+fn char_widths<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> CharWidths {
+    let of = std.Map.new<str, f32>()
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < text.len() {
+        let next = ui.next_utf8_cluster(bytes, at, text.len())
+        let c = text[at..next]
+        if !of.contains_str(c) { 
+            // At the edge of a line, punctuation such as `。` is measured at half its width, so put it between others.
+            let w = if cjk(ui.utf8_scalar(bytes, at, next).0) { v.measure_text("あ${c}あ", font) - v.measure_text("ああ", font) } else { v.measure_text(c, font) }
+            of.insert(c.clone(), w)
+        }
+        at = next
+    }
+    CharWidths { of: move of }
+}
