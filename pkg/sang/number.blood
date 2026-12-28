@@ -1,0 +1,129 @@
+/// A field for numbers.
+namespace sang
+
+@derive(Copy)
+pub struct NumberRange {
+    pub min: f64 = -1.0e15
+    pub max: f64 = 1.0e15
+    pub step: f64 = 1.0
+    /// Digits after the point, up to 9.
+    pub decimals: u64 = 0
+}
+
+/// The number in `text`, if it is complete and in the range. Full-width digits, as Japanese input methods type them, are fine,
+/// and so are commas between groups of digits.
+pub fn NumberRange.read(r: NumberRange, text: str) -> Option<f64> {
+    let x = parse_number(text)?
+    if x < r.min || x > r.max || r.round(x) != x { .None } else { .Some(x) }
+}
+
+/// `x` as text, with a fixed number of decimals.
+pub fn NumberRange.show(r: NumberRange, x: f64) -> str {
+    let out = std.text.fmt_f64_fixed(r.round(x), r.digits())
+    // Not `-0`.
+    if parse_number(out) == .Some(0.0) && out.starts_with("-") { out[1..out.len()].clone() } else { out }
+}
+
+/// `x` moved by `steps` and kept in the range. Text that isn't a number counts as 0, or as the closest number in the range.
+pub fn NumberRange.stepped(r: NumberRange, text: str, steps: f64) -> str {
+    let now = parse_number(text) ?? std.num.clamp<f64>(0.0, r.min, r.max)
+    r.show(std.num.clamp<f64>(r.round(now + r.step * steps), r.min, r.max))
+}
+
+fn NumberRange.digits(r: NumberRange) -> u64 { std.num.min<u64>(r.decimals, 9) }
+
+fn NumberRange.round(r: NumberRange, x: f64) -> f64 {
+    let unit: f64 = 1.0
+    for _ in 0..r.digits() { unit *= 10.0 }
+    std.f64.round(x * unit) / unit
+}
+
+fn parse_number(text: str) -> Option<f64> {
+    let (whole, part, unit): (f64, f64, f64) = (0.0, 0.0, 1.0)
+    let (digits, point, minus, first): (u64, bool, bool, bool) = (0, false, false, true)
+    for raw in text.trim().chars() {
+        let c = plain_char(raw)
+        if (c == '-' || c == '+') && first { minus = c == '-' }
+        else if c == '.' && !point { point = true }
+        else if c == ',' && !point && digits > 0 { }
+        else if c >= '0' && c <= '9' {
+            let d = (c - '0').to_f64()
+            if point { unit *= 10.0; part = part * 10.0 + d } else { whole = whole * 10.0 + d }
+            digits += 1
+            // More digits than an f64 can hold would change without notice.
+            if digits > 15 { return .None }
+        } else { return .None }
+        first = false
+    }
+    if digits == 0 { return .None }
+    let x = whole + part / unit
+    .Some(if minus { -x } else { x })
+}
+
+/// The ASCII form of a full-width digit, sign, point or comma.
+fn plain_char(c: u32) -> u32 {
+    if c >= 0xff01 && c <= 0xff5e { return c - 0xfee0 }
+    if c == 0x2212 || c == 0x30fc { return '-' }
+    if c == 0x3002 { '.' } else if c == 0x3001 { ',' } else { c }
+}
+
+pub struct NumberProps {
+    pub range: NumberRange = NumberRange {}
+    /// Shown after the number, such as `kg`.
+    pub unit: str = ""
+    pub helper: str = ""
+    /// Non-empty: replaces `helper` and turns the field red.
+    pub error: str = ""
+    pub tone: Tone = .Primary
+    pub required: bool = false
+}
+
+/// A labelled field for a number, with buttons to step it. The caller owns the text, because half-typed text such as `-` isn't a
+/// number yet: read it with `NumberRange.read`. Text that can't be read turns the field red.
+/// Up and Down step by one, and Page Up and Page Down by ten. The editable node is `key/box/input`, and the
+/// buttons are `key/box/steps/less/action` and `key/box/steps/more/action`.
+pub fn number_field<Msg: std.Clone>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, value: str, send: |move str| -> Msg, p: NumberProps = NumberProps {}) {
+    let r = p.range
+    let bad = p.error != "" || (value != "" && r.read(value) is .None)
+    let now = parse_number(value)
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, p.required)
+        v.stack("box", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
+            let unit_w = if p.unit == "" { 0.0 } else { v.measure_text(p.unit, theme_font(t, 12.5, ui.FACE_REGULAR, .Right)) + 8.0 }
+            let st = v.style(field_style(t, p.tone, value == "", bad, false, 74.0 + unit_w, v.scope_id().child("input")))
+            v.field("input", label, value, .{ h: .Fill, style: st }, |move s| send(move s))
+            v.on_key(.Up, ui.Mods {}, send(r.stepped(value, 1.0)))
+            v.on_key(.Down, ui.Mods {}, send(r.stepped(value, -1.0)))
+            v.on_key(.PageUp, ui.Mods {}, send(r.stepped(value, 10.0)))
+            v.on_key(.PageDown, ui.Mods {}, send(r.stepped(value, -10.0)))
+            v.row("steps", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 5.0, bottom: 0.0 }, gap: 2.0 }) { mut v =>
+                v.spacer("lead", .Fill, .Fixed { pt: 0.0 })
+                if p.unit != "" {
+                    v.text("unit", p.unit, v.style(ui.Style { font: theme_font(t, 12.5, ui.FACE_REGULAR, .Right), color: .Some(t.palette.muted) }))
+                    v.spacer("gap", .Fixed { pt: 4.0 }, .Fixed { pt: 0.0 })
+                }
+                step_button(mut v, t, "less", "Decrease ${label}", "minus", now is .Some(x) && x <= r.min, send(r.stepped(value, -1.0)))
+                step_button(mut v, t, "more", "Increase ${label}", "plus", now is .Some(x) && x >= r.max, send(r.stepped(value, 1.0)))
+            }
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}
+
+fn step_button<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, name: str, symbol: str, off: bool, move msg: Msg) {
+    let side: ui.Sizing = .Fixed { pt: 28.0 }
+    let root = v.style(ui.Style { opacity: if off { DISABLED_ALPHA } else { 1.0 } })
+    v.stack(key, ui.Box { w: side, h: side, style: root }) { mut v =>
+        let base = ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: t.radius * 0.75, bg: .Some(ui.Color.clear()) }
+        if off {
+            let _ = move msg
+            v.col("action", ui.Box { h: .Fill, style: v.style(base) }) { mut v => v.describe(ui.DISABLED, name) }
+        } else {
+            v.button_box("action", name, .Fill, .Fill, v.style(ui.Style { hover_bg: .Some(tint(t, 0.08)), pressed_bg: .Some(tint(t, 0.14)), ..base }), move msg)
+        }
+        v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(7.0) }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", symbol, 14.0, t.palette.text)
+        }
+    }
+}

@@ -54,6 +54,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `button` | `button`, `icon_button` |
 | `input` | `text_field`, `select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
 | `area` | `text_area`, with its state `TextArea` |
+| `number` | `number_field`, with its limits `NumberRange` |
 | `date` | `date_field`, `calendar` |
 | `time` | `time_field`, `clock` |
 | `dial` | `dial`, the clock face of `time_field` with `face: .Dial` |

@@ -1,0 +1,84 @@
+namespace sang.number_tests
+
+@derive(Eq) enum Msg { Type(str) }
+
+struct App { text: str = "" }
+
+const RANGE: sang.NumberRange = sang.NumberRange { min: -1.0, max: 20.0, step: 0.5, decimals: 1 }
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed { pt: 240.0 } }) { mut v =>
+        sang.number_field(mut v, sang.Theme.light(), "it", "Weight", s.text, |move x| .Type(move x), range: RANGE, unit: "kg")
+    }
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Type(x) => s.text = move x }
+    move cmds
+}
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn box() -> ui.Id { ui.key("root").child("it").child("box") }
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    w.input_with(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    frame(s, mut w)
+}
+
+test "only complete numbers in the range can be read" {
+    assert RANGE.read("12.5") == .Some(12.5) && RANGE.read(" -1 ") == .Some(-1.0)
+    assert RANGE.read("１２．５") == .Some(12.5)
+    for text in ["", "-", ".", "1-2", "1.2.3", "abc", "12.55", "21", "-1.5", "1e3"] { assert RANGE.read(text) is .None }
+    assert sang.NumberRange {}.read("1,250") == .Some(1250.0)
+    assert sang.NumberRange {}.read("12345678901234567890") is .None
+}
+
+test "steps add up without rounding errors, and stop at the ends" {
+    let tenth = sang.NumberRange { step: 0.1, decimals: 1 }
+    let text = "0"
+    for _ in 0..3 { text = tenth.stepped(text, 1.0) }
+    assert text == "0.3"
+    for _ in 0..3 { text = tenth.stepped(text, -1.0) }
+    assert text == "0.0"
+    assert RANGE.stepped("19.8", 1.0) == "20.0" && RANGE.stepped("-0.8", -1.0) == "-1.0"
+    assert sang.NumberRange { min: 5.0 }.stepped("", 1.0) == "6"
+    assert sang.NumberRange { step: 5.0 }.stepped("5", -1.0) == "0"
+}
+
+test "keys and buttons step, and a button at its end is disabled" {
+    let s = App { text: "19" }
+    let w = ui.Scene.open<Msg>(64, 400.0, 200.0)
+    frame(s, mut w)
+    let more = box().child("steps").child("more").child("action")
+    click(mut s, mut w, more)
+    assert s.text == "19.5"
+    w.input_with(mut s, .Focus { id: box().child("input") }, draw, on)
+    w.input_with(mut s, .Key { key: .Up }, draw, on)
+    frame(s, mut w)
+    assert s.text == "20.0"
+    let .Some(n) = w.a11y.node(more) else { assert false; return }
+    assert (n.flags & ui.DISABLED) != 0
+    click(mut s, mut w, more)
+    assert s.text == "20.0"
+    click(mut s, mut w, box().child("steps").child("less").child("action"))
+    assert s.text == "19.5"
+}
+
+test "the text can be typed over, even while it isn't a number yet" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(64, 400.0, 200.0)
+    frame(s, mut w)
+    w.input_with(mut s, .Focus { id: box().child("input") }, draw, on)
+    for part in ["-", "0", ".", "5"] {
+        w.input_with(mut s, .Commit { text: part.clone() }, draw, on)
+        frame(s, mut w)
+    }
+    assert s.text == "-0.5" && RANGE.read(s.text) == .Some(-0.5)
+}
