@@ -60,33 +60,45 @@ pub fn skeleton<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, w: ui.Sizing, h: f
     v.decorative()
 }
 
+/// The dark layer behind a dialog or drawer.
+fn scrim_style(t: Theme) -> ui.Style {
+    ui.Style {
+        overlay: true, blocks_input: true, fade_enter: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.is_dark() { 0.6 } else { 0.4 }))
+    }
+}
+
+/// The part of the dark layer that a click closes.
+fn backdrop<Msg>(mut v: ui.View<Msg>, move close: Msg) {
+    v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    v.on_click(move close)
+    v.decorative()
+}
+
 /// A modal dialog. Put it last inside a `stack` that fills the window. A click outside or Escape
 /// sends `close`. `body` draws the content, usually ending in `dialog_actions`.
 pub fn dialog<Msg: std.Clone>(mut v: ui.View<Msg>, t: Theme, key: str, open: bool, title: str, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
     if !open { return }
-    let scrim = v.style(ui.Style {
-        overlay: true, blocks_input: true, fade_enter: true
-        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.is_dark() { 0.6 } else { 0.4 }))
-    })
-    v.stack(key, ui.Box { h: .Fill, style: scrim }) { mut v =>
-        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
-        v.on_click(close.clone())
-        v.decorative()
-        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
-            let panel = v.style(ui.Style { overlay: true, blocks_input: true, ..paper_style(t, .Floating) })
-            v.col("panel", ui.Box { w: .Fixed { pt: 440.0 }, gap: 14.0, pad: ui.Insets.all(24.0), style: panel }) { mut v =>
-                v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, close.clone())
-                text(mut v, t, "title", title, variant: .H3, fill: true)
-                body(mut v)
-            }
-        }
-    }
+    let back = v.style(scrim_style(t))
+    let layer = v.open_stack(key, ui.Box { h: .Fill, style: back })
+    defer v.end(move layer)
+    backdrop(mut v, close.clone())
+    let center = v.open_col("center", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) })
+    defer v.end(move center)
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, ..paper_style(t, .Floating) })
+    let panel = v.open_col("panel", ui.Box { w: .Fixed { pt: 440.0 }, gap: 14.0, pad: ui.Insets.all(24.0), style: st })
+    defer v.end(move panel)
+    v.describe_dialog()
+    v.key(.Escape, ui.Mods {}, move close)
+    text(mut v, t, "title", title, variant: .H3, fill: true)
+    body(mut v)
 }
 
 /// A right-aligned row for a dialog's buttons.
 pub fn dialog_actions<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
-    v.row("actions", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+    let g = v.open_row("actions", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } })
+    defer v.end(move g)
+    body(mut v)
 }
 
 /// A short message at the bottom of the window. Put it last inside a `stack` that fills the

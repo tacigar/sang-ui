@@ -1,4 +1,7 @@
 /// Paper, cards, dividers, the app bar and accordions.
+///
+/// Components that take a `body` call it directly between `open_*` and `end`. Calling it from a
+/// closure makes the borrow checker think that the view keeps what `body` captures (`view_escapes`).
 namespace sang
 
 @derive(Copy, Eq, Show) pub enum Elevation { Flat, Outlined, Raised, Floating }
@@ -26,22 +29,22 @@ priv fn paper_style(t: Theme, e: Elevation) -> ui.Style {
 
 pub fn paper<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, p: PaperProps, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(paper_style(t, p.elevation))
-    v.col(key, ui.Box { w: p.w, h: p.h, gap: p.gap, pad: ui.Insets.all(p.pad), style: st }) { mut v => body(mut v) }
+    let g = v.open_col(key, ui.Box { w: p.w, h: p.h, gap: p.gap, pad: ui.Insets.all(p.pad), style: st })
+    defer v.end(move g)
+    body(mut v)
 }
 
 /// Paper with a title and an optional subtitle.
 pub fn card<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, title: str, subtitle: str, p: PaperProps, body: |mut ui.View<Msg>| -> ()) {
-    // Not built on `paper`: forwarding `body` through a second closure makes the borrow checker
-    // think that the view keeps `t`.
     let st = v.style(paper_style(t, p.elevation))
-    v.col(key, ui.Box { w: p.w, h: p.h, gap: p.gap, pad: ui.Insets.all(p.pad), style: st }) { mut v =>
-        v.col("header", ui.Box { gap: 3.0 }) { mut v =>
-            text(mut v, t, "title", title, variant: .Title, fill: true)
-            v.describe_heading()
-            if subtitle != "" { text(mut v, t, "subtitle", subtitle, variant: .BodySmall, ink: .Muted, fill: true) }
-        }
-        body(mut v)
+    let g = v.open_col(key, ui.Box { w: p.w, h: p.h, gap: p.gap, pad: ui.Insets.all(p.pad), style: st })
+    defer v.end(move g)
+    v.col("header", ui.Box { gap: 3.0 }) { mut v =>
+        text(mut v, t, "title", title, variant: .Title, fill: true)
+        v.describe_heading()
+        if subtitle != "" { text(mut v, t, "subtitle", subtitle, variant: .BodySmall, ink: .Muted, fill: true) }
     }
+    body(mut v)
 }
 
 pub fn divider<Msg>(mut v: ui.View<Msg>, t: Theme, key: str) {
@@ -51,40 +54,44 @@ pub fn divider<Msg>(mut v: ui.View<Msg>, t: Theme, key: str) {
 
 /// A bar across the top of the window. `body` draws the actions on the right.
 pub fn app_bar<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box {}) { mut v =>
+    let outer = v.open_col(key, ui.Box {})
+    defer v.end(move outer)
+    {
         let st = v.style(ui.Style { bg: .Some(t.palette.paper) })
-        v.row("bar", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0), style: st }) { mut v =>
-            text(mut v, t, "title", title, variant: .H3)
-            v.spacer("space", .Fill, .Fixed { pt: 0.0 })
-            body(mut v)
-        }
-        divider(mut v, t, "line")
+        let bar = v.open_row("bar", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0), style: st })
+        defer v.end(move bar)
+        text(mut v, t, "title", title, variant: .H3)
+        v.spacer("space", .Fill, .Fixed { pt: 0.0 })
+        body(mut v)
     }
+    divider(mut v, t, "line")
 }
 
 /// One expandable section. The header is `key/head/action`; `body` is drawn only while `open`.
 pub fn accordion<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, title: str, open: bool, move toggle: Msg, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style { clip_children: true, ..paper_style(t, .Outlined) })
-    v.col(key, ui.Box { style: st }) { mut v =>
-        v.stack("head", ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
-            let head = v.style(ui.Style {
-                font: theme_font(t, 14.0, ui.FACE_MEDIUM, .Left)
-                pad: ui.Insets { left: 18.0, top: 14.0, right: 44.0, bottom: 14.0 }
-                bg: .Some(ui.Color.clear())
-                hover_bg: .Some(tint(t, 0.05))
-                color: .Some(t.palette.text)
-                focus_for: v.scope_id().child("action")
-            })
-            v.button_box("action", title, .Fill, .Fill, head, move toggle)
-            v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
-            v.row("chevron", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
-                v.decorative()
-                v.spacer("lead", .Fill, .Fixed { pt: 0.0 })
-                icon(mut v, "icon", if open { "chevron.up" } else { "chevron.down" }, 14.0, t.palette.muted)
-            }
+    let g = v.open_col(key, ui.Box { style: st })
+    defer v.end(move g)
+    v.stack("head", ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
+        let head = v.style(ui.Style {
+            font: theme_font(t, 14.0, ui.FACE_MEDIUM, .Left)
+            pad: ui.Insets { left: 18.0, top: 14.0, right: 44.0, bottom: 14.0 }
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(tint(t, 0.05))
+            color: .Some(t.palette.text)
+            focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", title, .Fill, .Fill, head, move toggle)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.row("chevron", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fixed { pt: 0.0 })
+            icon(mut v, "icon", if open { "chevron.up" } else { "chevron.down" }, 14.0, t.palette.muted)
         }
-        if open {
-            v.col("body", ui.Box { gap: 10.0, pad: ui.Insets { left: 18.0, top: 2.0, right: 18.0, bottom: 18.0 } }) { mut v => body(mut v) }
-        }
+    }
+    if open {
+        let inner = v.open_col("body", ui.Box { gap: 10.0, pad: ui.Insets { left: 18.0, top: 2.0, right: 18.0, bottom: 18.0 } })
+        defer v.end(move inner)
+        body(mut v)
     }
 }
