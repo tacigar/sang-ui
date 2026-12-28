@@ -1,0 +1,92 @@
+/// Chips, badges, avatars and tables.
+namespace sang
+
+@derive(Copy)
+pub struct ChipProps {
+    pub variant: Variant = .Soft
+    pub tone: Tone = .Neutral
+}
+
+/// A static label. For one that can be clicked or removed, see `chip_action`.
+pub fn chip<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, p: ChipProps = ChipProps {}) {
+    let s = skin(t, p.variant, p.tone)
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(s.bg), border_w: s.border_w, border: .Some(s.border) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: st }) { mut v =>
+        v.text("label", label, v.style(ui.Style { font: theme_font(t, 12.5, ui.FACE_MEDIUM, .Left), color: .Some(s.fg) }))
+    }
+}
+
+/// A chip that sends `msg`. With `removable`, it ends in a cross: use it for filters.
+pub fn chip_action<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, removable: bool, move msg: Msg, p: ChipProps = ChipProps {}) {
+    let s = skin(t, p.variant, p.tone)
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            corners: .Capsule, font: theme_font(t, 12.5, ui.FACE_MEDIUM, .Left)
+            pad: ui.Insets { left: 11.0, top: 0.0, right: if removable { 28.0 } else { 11.0 }, bottom: 0.0 }
+            bg: .Some(s.bg), hover_bg: .Some(s.hover), pressed_bg: .Some(s.pressed), color: .Some(s.fg)
+            border_w: s.border_w, border: .Some(s.border), focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", label, .Hug, .Fill, st, move msg)
+        if removable {
+            v.describe(0u8, "removable")
+            v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fill, .Fixed { pt: 0.0 })
+                icon(mut v, "cross", "xmark", 11.0, s.fg)
+            }
+        }
+    }
+}
+
+/// A small count, such as unread messages. Above 99 it shows `99+`; at 0 it draws nothing.
+pub fn badge<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, count: u64, tone: Tone = .Error) {
+    if count == 0 { return }
+    let c = t.tone(tone)
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(c.main) })
+    v.row(key, ui.Box { w: .Hug, min_w: 20.0, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+        let font = theme_font(t, 11.0, ui.FACE_SEMIBOLD, .Center)
+        v.text("count", if count > 99 { "99+" } else { "${count}" }, v.style(ui.Style { font, color: .Some(c.on) }))
+    }
+}
+
+/// A round avatar with initials.
+pub fn avatar<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, initials: str, size: f32 = 36.0, tone: Tone = .Primary) {
+    let c = t.tone(tone)
+    ui.kit.avatar_initials(mut v, key, initials, size, c.main, c.on, .Circle)
+}
+
+pub struct Column {
+    pub title: str
+    /// Share of the table's width.
+    pub weight: f32 = 1.0
+    pub align: ui.TextAlign = .Left
+}
+
+/// A table of text. `cell` returns the text at a row and column.
+pub fn table<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, cols: [Column], rows: u64, cell: |u64, u64| -> str) {
+    if cols.len() == 0 { return }
+    let tracks: Vec<ui.GridTrack> = []
+    for c in cols { tracks.push(.Fr { n: c.weight }) }
+    let frame = v.style(ui.Style { clip_children: true, ..paper_style(t, .Outlined) })
+    v.col(key, ui.Box { style: frame }) { mut v =>
+        let head = v.style(ui.Style { bg: .Some(tint(t, 0.04)) })
+        v.grid("head", ui.Box { pad: ui.Insets.xy(16.0, 11.0), gap: 12.0, style: head }, tracks.view_of()) { mut v =>
+            for i in 0..cols.len() {
+                let st = v.style(ui.Style { font: theme_font(t, 12.5, ui.FACE_SEMIBOLD, cols[i].align), color: .Some(t.palette.muted) })
+                v.text_box("h:${i}", cols[i].title, .Fill, .Hug, st)
+            }
+        }
+        for r in 0..rows {
+            v.col_ix(r, ui.Box {}) { mut v =>
+                divider(mut v, t, "line")
+                let row = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(tint(t, 0.04)) })
+                v.grid("row", ui.Box { pad: ui.Insets.xy(16.0, 12.0), gap: 12.0, style: row }, tracks.view_of()) { mut v =>
+                    for i in 0..cols.len() {
+                        let st = v.style(ui.Style { font: t.font(.Body, cols[i].align), color: .Some(t.palette.text) })
+                        v.text_box("c:${i}", cell(r, i), .Fill, .Hug, st)
+                    }
+                }
+            }
+        }
+    }
+}
