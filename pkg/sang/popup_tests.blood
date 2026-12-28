@@ -7,7 +7,7 @@ const DAY: std.time.Date = std.time.Date { year: 2026, month: 12, day: 28 }
 @derive(Eq) enum Msg {
     Menu(sang.Popup), Item(u64), Drawer(bool), View(u64), Hit
     Text(str), Popup(sang.Popup), City(u64)
-    Calendar(sang.DatePopup), Date(std.time.Date), Clock(sang.TimePopup), Time(std.time.TimeOfDay), Toggle, Role(u64)
+    Calendar(sang.DatePopup), Date(std.time.Date), Clock(sang.TimePopup), Time(std.time.TimeOfDay), Toggle, Role(u64), Flip(u64)
 }
 
 struct App {
@@ -26,6 +26,7 @@ struct App {
     time: Option<std.time.TimeOfDay> = .None
     open: bool = false
     role: Option<u64> = .None
+    flipped: [bool; 3] = [false; 3]
     hits: u64 = 0
     now: u64 = 0
 }
@@ -56,6 +57,7 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
             if s.show == "dial" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), face: .Dial, step: 1, min: .Some(sang.time_at(9 * 60)), max: .Some(sang.time_at(17 * 60 + 30))) }
             if s.show == "time12" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), twelve_hour: true, step: 15) }
             if s.show == "select" { sang.select(mut v, t, "it", "Role", VIEWS, s.role, s.open, .Toggle, |i| .Role(i)) }
+            if s.show == "multi" { sang.multi_select(mut v, t, "it", "Views", VIEWS, |i| s.flipped[i], s.open, .Toggle, |i| .Flip(i), placeholder: "None") }
             if s.show == "view" { sang.toggle_group(mut v, t, "it", VIEWS, s.view, |i| .View(i)) }
             if s.show == "tip" {
                 section(mut v, t, "card", "Tips") { mut v =>
@@ -86,6 +88,7 @@ priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Clock(p) => s.clock = p
         .Time(x) => { s.time = .Some(x); s.clock = sang.TimePopup { cursor: x } }
         .Toggle => s.open = !s.open
+        .Flip(i) => s.flipped[i] = !s.flipped[i]
         .Role(i) => { s.role = .Some(i); s.open = false }
     }
     move cmds
@@ -439,4 +442,43 @@ test "a point on the dial means the right time on each ring, half and step" {
     assert sang.dial_time(-94.0, 0.0, 5, .Hour, true, 5) == 545 && sang.dial_time(-94.0, 0.0, 725, .Hour, true, 5) == 1265
     assert sang.dial_time(0.0, -94.0, 725, .Hour, true, 5) == 725 && sang.dial_time(0.0, -94.0, 65, .Hour, true, 5) == 5
     assert sang.dial_time(94.0, 0.0, 60, .Minute, false, 15) == 75 && sang.dial_time(94.0, 10.0, 60, .Minute, false, 1) == 76
+}
+
+priv fn option(i: u64) -> ui.Id { it().child("popup").child("panel").index(i).child("item").child("action") }
+
+test "a multiple select stays open while options are flipped, and closes with Escape or a click outside" {
+    let s = App { show: "multi" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    for i in [0u64, 2] { click(mut s, mut w, option(i)) }
+    assert s.open && s.flipped[0] && !s.flipped[1] && s.flipped[2]
+    let .Some(n) = w.a11y.node(option(2)) else { assert false; return }
+    assert (n.flags & ui.CHECKED) != 0
+    click(mut s, mut w, option(0))
+    assert !s.flipped[0] && s.open
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    frame(mut s, mut w)
+    assert !s.open
+    click(mut s, mut w, it().child("trigger").child("action"))
+    click(mut s, mut w, ui.key("root").child("page").child("under"))
+    assert !s.open && s.hits == 0
+}
+
+test "the options of a multiple select can be flipped with Tab and Space" {
+    let s = App { show: "multi", open: true }
+    let w = start(mut s)
+    w.input_with(mut s, .Focus { id: it().child("trigger").child("action") }, draw, on)
+    // The first Tab stops at the layer behind the options: `ui` gives everything that takes clicks a stop.
+    for k in [ui.KeyIn.Tab, ui.KeyIn.Tab, ui.KeyIn.Space] {
+        w.input_with(mut s, .Key { key: k }, draw, on)
+        frame(mut s, mut w)
+    }
+    assert s.open && s.flipped[0] && !s.flipped[1]
+}
+
+test "a multiple select names two options and counts the rest" {
+    assert sang.picked_text(CITIES, |_| false) == ""
+    assert sang.picked_text(CITIES, |i| i == 2) == "Paris"
+    assert sang.picked_text(CITIES, |i| i > 1) == "Paris, São Paulo"
+    assert sang.picked_text(CITIES, |_| true) == "Osaka, Oslo +2"
 }

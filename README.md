@@ -52,7 +52,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 |---|---|
 | `theme` | `Theme`, `text` |
 | `button` | `button`, `icon_button` |
-| `input` | `text_field`, `select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
+| `input` | `text_field`, `select`, `multi_select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
 | `area` | `text_area`, with its state `TextArea` |
 | `number` | `number_field`, with its limits `NumberRange` |
 | `date` | `date_field`, `calendar` |
@@ -76,6 +76,7 @@ as in `ui`: a component draws the value it is given and sends a message.
   component where it is.
 - A click outside an open menu, dropdown or calendar closes it only within the same scroll area. A click elsewhere, such
   as on a sidebar, does its own work and leaves it open.
+- In an open `multi_select`, the first Tab seems to do nothing: it stops at the invisible layer that takes clicks outside.
 - A tooltip shows on hover only, not on keyboard focus, and at once.
 - Calendars and clocks are labelled in English, and dates are shown as ISO dates.
 - `table` and `data_table` draw every row and hold only text. Use pages for long data.

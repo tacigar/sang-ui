@@ -320,3 +320,64 @@ pub fn select<Msg: std.Clone>(
         field_note(mut v, t, p.helper, p.error)
     }
 }
+
+/// The labels that are picked, in order: up to two of them, then how many more there are.
+pub fn picked_text(options: [str], picked: |u64| -> bool) -> str {
+    let out = ""
+    let n: u64 = 0
+    for i in 0..options.len() {
+        if !picked(i) { continue }
+        n += 1
+        if n == 2 { out.push(", ") }
+        if n <= 2 { out.push(options[i]) }
+    }
+    if n > 2 { "${out} +${n - 2}" } else { out }
+}
+
+/// A dropdown for any number of options. The caller owns `open` and what is picked: `toggle` flips the first, and `flip`
+/// one option. It stays open while picking; Escape or a click outside closes it, and Tab reaches the options.
+/// The trigger is `key/trigger/action`; options are `key/popup/panel/<index>/item/action`.
+pub fn multi_select<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: Theme, key: str, label: str, options: [str], picked: |u64| -> bool, open: bool,
+    move toggle: Msg, flip: |u64| -> Msg, p: SelectProps = SelectProps {},
+) {
+    let bad = p.error != ""
+    v.col(key, ui.Box {}) { mut v =>
+        field_label(mut v, t, label, bad, false)
+        v.stack("trigger", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
+            let shown = picked_text(options, picked)
+            let st = v.style(field_style(t, p.tone, shown == "", bad, open, 34.0, v.scope_id().child("action")))
+            v.button_box("action", if shown == "" { p.placeholder } else { shown }, .Fill, .Fill, st, toggle.clone())
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, label)
+            field_icon(mut v, t, if open { "chevron.up" } else { "chevron.down" })
+        }
+        if open && options.len() > 0 {
+            v.key(.Escape, ui.Mods {}, toggle.clone())
+            let panel = popup(mut v, t, .{}, move toggle)
+            for i in 0..options.len() {
+                v.row_ix(i, ui.Box {}) { mut v => check_row(mut v, t, p.tone, options[i], picked(i), flip(i)) }
+            }
+            popup_end(mut v, move panel)
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}
+
+/// A line of a popup with a checkbox.
+fn check_row<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, label: str, on: bool, move msg: Msg) {
+    v.stack("item", ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+        let id = v.scope_id().child("action")
+        let y = line_pad(t, 34.0, 14.0)
+        let st = v.style(ui.Style {
+            font: theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
+            pad: ui.Insets { left: 37.0, top: y, right: 9.0, bottom: y }
+            radius: t.radius * 0.75, bg: .Some(ui.Color.clear()), hover_bg: .Some(tint(t, 0.08)), color: .Some(t.palette.text)
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        v.describe_switch(on)
+        v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 9.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            check_mark(mut v, t, tone, Check.of(on), id)
+        }
+    }
+}
