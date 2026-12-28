@@ -1,0 +1,302 @@
+/// Every `sang` component in one window.
+///   blood run gallery.main
+///   blood run gallery.main -- --snap out.png --page 1 --dark --dialog
+namespace gallery
+
+const W: f32 = 1080.0
+const H: f32 = 780.0
+const PAGES: [str; 5] = ["Buttons", "Inputs", "Data", "Navigation", "Feedback"]
+const ICONS: [str; 5] = ["hand.tap", "slider.horizontal.3", "tablecells", "map", "bell"]
+const ACCENTS: [u32; 4] = [0xc81e3au32, 0x1d5fd1u32, 0x0f766eu32, 0x7c3aedu32]
+const ACCENT_NAMES: [str; 4] = ["Blood", "Blue", "Teal", "Violet"]
+const ROLES: [str; 4] = ["Engineer", "Designer", "Product manager", "Other"]
+const PLANS: [str; 3] = ["Free", "Team", "Enterprise"]
+const TABS: [str; 3] = ["Overview", "Activity", "Settings"]
+const STEPS: [str; 3] = ["Account", "Billing", "Review"]
+const CRUMBS: [str; 3] = ["Home", "Projects", "sang"]
+const PEOPLE: [[str; 3]; 4] = [
+    ["Aiko Tanaka", "Engineer", "128"], ["Ben Ortiz", "Designer", "94"]
+    ["Chloe Martin", "Product manager", "57"], ["Dev Patel", "Engineer", "203"]
+]
+
+@derive(Eq)
+pub enum Msg {
+    Page(u64), Accent(u64), Dark, Hit, Load
+    Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
+    Tab(u64), Table(u64), Step(u64), Open(u64), Filter
+    Dialog(bool), Snack(bool)
+}
+
+pub struct State {
+    pub page: u64 = 0
+    pub accent: u64 = 0
+    pub dark: bool = false
+    pub hits: u64 = 0
+    pub loading: bool = false
+    pub name: str = ""
+    pub mail: str = "aiko@"
+    pub role: Option<u64> = .None
+    pub role_open: bool = false
+    pub terms: bool = true
+    pub news: bool = true
+    pub plan: u64 = 1
+    pub volume: f32 = 40.0
+    pub tab: u64 = 0
+    pub table_page: u64 = 4
+    pub step: u64 = 1
+    pub section: u64 = 0
+    pub filter: bool = true
+    pub dialog: bool = false
+    pub snack: bool = false
+}
+
+fn theme(s: State) -> sang.Theme {
+    let base = if s.dark { sang.Theme.dark() } else { sang.Theme.light() }
+    let seed = ui.Color.from_rgb(ACCENTS[s.accent], 1.0)
+    // On a dark background, lift the accent so that it stands out.
+    base.with_primary(if s.dark { ui.Color.mix_srgb(seed, base.palette.text, 0.35) } else { seed })
+}
+
+fn buttons(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    sang.card(mut v, t, "variants", "Variants", "Four levels of emphasis", .{}) { mut v =>
+        v.row("row", ui.Box { gap: 10.0 }) { mut v =>
+            sang.button(mut v, t, "contained", "Contained", .Hit)
+            sang.button(mut v, t, "soft", "Soft", .Hit, variant: .Soft)
+            sang.button(mut v, t, "outlined", "Outlined", .Hit, variant: .Outlined)
+            sang.button(mut v, t, "text", "Text", .Hit, variant: .Text)
+            sang.button(mut v, t, "disabled", "Disabled", .Hit, disabled: true)
+        }
+        sang.text(mut v, t, "hits", "Clicked ${s.hits} times", variant: .Caption, ink: .Muted)
+    }
+    sang.card(mut v, t, "tones", "Tones", "", .{}) { mut v =>
+        v.row("row", ui.Box { gap: 10.0 }) { mut v =>
+            sang.button(mut v, t, "secondary", "Secondary", .Hit, tone: .Secondary)
+            sang.button(mut v, t, "success", "Success", .Hit, tone: .Success)
+            sang.button(mut v, t, "info", "Info", .Hit, tone: .Info)
+            sang.button(mut v, t, "warning", "Warning", .Hit, tone: .Warning)
+            sang.button(mut v, t, "error", "Error", .Hit, tone: .Error)
+            sang.button(mut v, t, "neutral", "Neutral", .Hit, tone: .Neutral)
+        }
+    }
+    sang.card(mut v, t, "sizes", "Sizes, icons and loading", "", .{}) { mut v =>
+        v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            sang.button(mut v, t, "sm", "Small", .Hit, size: .Sm)
+            sang.button(mut v, t, "md", "Add item", .Hit, start_icon: "plus")
+            sang.button(mut v, t, "lg", "Continue", .Hit, size: .Lg, end_icon: "arrow.right")
+            sang.button(mut v, t, "load", if s.loading { "Saving" } else { "Save" }, .Load, variant: .Soft, loading: s.loading)
+            sang.icon_button(mut v, t, "heart", "Like", "heart", .Hit)
+            sang.icon_button(mut v, t, "trash", "Delete", "trash", .Hit, variant: .Soft, tone: .Error)
+            sang.icon_button(mut v, t, "gear", "Settings", "gearshape", .Hit, variant: .Outlined)
+        }
+        sang.button(mut v, t, "full", "Full width", .Hit, variant: .Outlined, full_width: true)
+    }
+}
+
+fn mail_error(mail: str) -> str {
+    if mail == "" || (mail.contains("@") && mail.contains(".")) { "" } else { "Enter a full address, like name@example.com" }
+}
+
+fn inputs(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    v.row("cols", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "fields", "Text fields and select", "", .{ gap: 16.0 }) { mut v =>
+            sang.text_field(mut v, t, "name", "Name", s.name, |move x| .Name(move x), helper: "Shown on your profile", required: true)
+            sang.text_field(mut v, t, "mail", "Email", s.mail, |move x| .Mail(move x), error: mail_error(s.mail))
+            sang.select(mut v, t, "role", "Role", ROLES, s.role, s.role_open, .ToggleRole, |i| .Role(i), placeholder: "Choose a role")
+            sang.slider(mut v, t, "volume", "Volume", s.volume, |x| .Volume(x))
+            sang.text(mut v, t, "level", "Volume ${s.volume.to_u64()}", variant: .Caption, ink: .Muted)
+        }
+        sang.card(mut v, t, "choices", "Choices", "", .{}) { mut v =>
+            sang.checkbox(mut v, t, "terms", "I accept the terms", sang.Check.of(s.terms), .Terms)
+            sang.checkbox(mut v, t, "mixed", "Some selected", .Mixed, .Hit)
+            sang.checkbox(mut v, t, "off", "Not available", .Off, .Hit, disabled: true)
+            sang.divider(mut v, t, "d1")
+            sang.switch(mut v, t, "news", "Send me news", s.news, .News)
+            sang.switch(mut v, t, "dark", "Dark theme", s.dark, .Dark, tone: .Success)
+            sang.divider(mut v, t, "d2")
+            sang.radio_group(mut v, t, "plan", PLANS, s.plan, |i| .Plan(i))
+        }
+    }
+}
+
+fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    sang.card(mut v, t, "small", "Chips, badges and avatars", "", .{}) { mut v =>
+        v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            sang.chip(mut v, t, "draft", "Draft")
+            sang.chip(mut v, t, "live", "Live", tone: .Success)
+            sang.chip(mut v, t, "late", "Late", tone: .Warning, variant: .Outlined)
+            sang.chip(mut v, t, "new", "New", tone: .Primary, variant: .Contained)
+            if s.filter { sang.chip_action(mut v, t, "filter", "Role: Engineer", true, .Filter, tone: .Info) }
+            sang.badge(mut v, t, "few", 3)
+            sang.badge(mut v, t, "many", 120, .Info)
+            sang.avatar(mut v, t, "at", "AT")
+            sang.avatar(mut v, t, "bo", "BO", 36.0, .Secondary)
+        }
+    }
+    let cols: [sang.Column; 3] = [
+        sang.Column { title: "Name", weight: 2.0 }, sang.Column { title: "Role", weight: 2.0 }
+        sang.Column { title: "Commits", align: .Right }
+    ]
+    sang.table(mut v, t, "people", cols, 4, |r, c| PEOPLE[r][c].clone())
+    sang.accordion(mut v, t, "q0", "What is sang built on?", s.section == 0, .Open(0)) { mut v =>
+        sang.text(mut v, t, "a", "The official ui package: its layout, text, input, accessibility and animation.", fill: true)
+    }
+    sang.accordion(mut v, t, "q1", "Can I change the colours?", s.section == 1, .Open(1)) { mut v =>
+        sang.text(mut v, t, "a", "Yes. Build a Theme with your own palette, radius and font scale.", fill: true)
+    }
+}
+
+fn navigation(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    sang.card(mut v, t, "crumbs", "Breadcrumbs and tabs", "", .{}) { mut v =>
+        sang.breadcrumbs(mut v, t, "path", CRUMBS, |_| .Hit)
+        sang.tabs(mut v, t, "tabs", TABS, s.tab, |i| .Tab(i))
+        sang.text(mut v, t, "panel", "You are on ${TABS[s.tab]}", ink: .Muted)
+    }
+    sang.card(mut v, t, "pages", "Pagination", "", .{}) { mut v =>
+        sang.pagination(mut v, t, "pages", s.table_page, 12, |i| .Table(i))
+    }
+    sang.card(mut v, t, "steps", "Stepper", "", .{ gap: 18.0 }) { mut v =>
+        sang.stepper(mut v, t, "steps", STEPS, s.step)
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            sang.button(mut v, t, "back", "Back", .Step(if s.step > 0 { s.step - 1 } else { 0 }), variant: .Text, disabled: s.step == 0)
+            sang.button(mut v, t, "next", if s.step >= 2 { "Finish" } else { "Next" }, .Step(s.step + 1), disabled: s.step > 2)
+        }
+    }
+}
+
+fn feedback(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    sang.alert(mut v, t, "info", .Info, "A new version is available", "Restart to update.")
+    sang.alert(mut v, t, "ok", .Success, "Your changes are saved", "")
+    sang.alert(mut v, t, "warn", .Warning, "Your trial ends in 3 days", "Choose a plan to keep your projects.")
+    sang.alert(mut v, t, "error", .Error, "The upload failed", "Check your connection and try again.")
+    v.row("cols", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "progress", "Progress", "", .{ gap: 16.0 }) { mut v =>
+            sang.linear_progress(mut v, t, "bar", "Upload", 0.64)
+            sang.linear_progress(mut v, t, "bar2", "Backup", 0.3, .Success)
+            sang.circular_progress(mut v, t, "ring")
+        }
+        sang.card(mut v, t, "loading", "Skeleton", "", .{}) { mut v =>
+            sang.skeleton(mut v, t, "a", .Fixed { pt: 180.0 }, 18.0)
+            sang.skeleton(mut v, t, "b", .Fill, 12.0)
+            sang.skeleton(mut v, t, "c", .Fill, 12.0)
+        }
+    }
+    v.row("open", ui.Box { gap: 10.0 }) { mut v =>
+        sang.button(mut v, t, "dialog", "Open dialog", .Dialog(true))
+        sang.button(mut v, t, "snack", "Show snackbar", .Snack(true), variant: .Outlined)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = theme(s)
+    let root = v.style(ui.Style { bg: .Some(t.palette.background) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("app", ui.Box { h: .Fill }) { mut v =>
+            sang.app_bar(mut v, t, "bar", "sang") { mut v =>
+                for i in 0..ACCENTS.len() {
+                    sang.chip_action(mut v, t, "accent:${i}", ACCENT_NAMES[i], false, .Accent(i), tone: if i == s.accent { .Primary } else { .Neutral }, variant: if i == s.accent { .Contained } else { .Text })
+                }
+                sang.icon_button(mut v, t, "mode", "Switch theme", if s.dark { "sun.max" } else { "moon" }, .Dark)
+            }
+            v.row("main", ui.Box { h: .Fill }) { mut v =>
+                v.col("side", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: 3.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    for i in 0..PAGES.len() {
+                        sang.nav_item(mut v, t, PAGES[i], PAGES[i], ICONS[i], i == s.page, .Page(i))
+                    }
+                }
+                v.scroll("page:${s.page}", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                    sang.text(mut v, t, "title", PAGES[s.page], variant: .H2)
+                    match s.page {
+                        0 => buttons(s, t, mut v)
+                        1 => inputs(s, t, mut v)
+                        2 => data(s, t, mut v)
+                        3 => navigation(s, t, mut v)
+                        _ => feedback(s, t, mut v)
+                    }
+                }
+            }
+        }
+        sang.dialog(mut v, t, "dialog", s.dialog, "Delete this project?", .Dialog(false)) { mut v =>
+            sang.text(mut v, t, "body", "Its files and history will be gone for everyone. You can't undo this.", ink: .Muted, fill: true)
+            sang.dialog_actions(mut v) { mut v =>
+                sang.button(mut v, t, "cancel", "Cancel", .Dialog(false), variant: .Text, tone: .Neutral)
+                sang.button(mut v, t, "delete", "Delete", .Dialog(false), tone: .Error)
+            }
+        }
+        sang.snackbar(mut v, t, "snack", s.snack, "Project archived", "Undo", .Snack(false))
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Page(i) => s.page = i
+        .Accent(i) => s.accent = i
+        .Dark => s.dark = !s.dark
+        .Hit => s.hits += 1
+        .Load => {
+            s.loading = !s.loading
+            if s.loading { cmds.after(std.time.millis(1500), .Load) }
+        }
+        .Name(x) => s.name = move x
+        .Mail(x) => s.mail = move x
+        .ToggleRole => s.role_open = !s.role_open
+        .Role(i) => { s.role = .Some(i); s.role_open = false }
+        .Terms => s.terms = !s.terms
+        .News => s.news = !s.news
+        .Plan(i) => s.plan = i
+        .Volume(x) => s.volume = x
+        .Tab(i) => s.tab = i
+        .Table(i) => s.table_page = i
+        .Step(i) => s.step = i
+        .Open(i) => s.section = if s.section == i { PAGES.len() } else { i }
+        .Filter => s.filter = false
+        .Dialog(x) => s.dialog = x
+        .Snack(x) => {
+            s.snack = x
+            if x { cmds.after(std.time.millis(4000), .Snack(false)) }
+        }
+    }
+    move cmds
+}
+
+/// Draws one frame without a window and saves it as a PNG.
+fn snap(s: State, path: str) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(W, H, "sang", if s.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(W, H)
+    // The second step lets fades and springs that start on the first one settle.
+    for i in 0..2u64 {
+        scene.input_with(mut s.clone(), .Tick { now_ns: (i + 1) * 2_000_000_000 }, draw, on)
+        let kind = scene.step_host_with(s, mut sh, draw)
+        let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame())
+    }
+    if sh.screenshot(path) { 0u8 } else { 3u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let s = State {}
+        let out = ""
+        let i: u64 = 0
+        while i < args.len() {
+            if args[i] == "--dark" { s.dark = true }
+            if args[i] == "--dialog" { s.dialog = true }
+            if args[i] == "--snack" { s.snack = true }
+            if args[i] == "--select" { s.role_open = true }
+            if i + 1 < args.len() {
+                if args[i] == "--snap" { out = args[i + 1].clone() }
+                if args[i] == "--page" { s.page = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, PAGES.len() - 1) }
+                if args[i] == "--accent" { s.accent = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, ACCENTS.len() - 1) }
+            }
+            i += 1
+        }
+        if out != "" { return snap(s, out) }
+        let sh = ui.Window.open(W, H, "sang", .Light, ui.SurfaceMode.Standard { min_w_pt: 860.0, min_h_pt: 520.0 })
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        let scene = ui.Scene.new<Msg>(W, H)
+        sh.run_with(mut scene, mut s, 16, draw, on)
+        0u8
+    }
+}

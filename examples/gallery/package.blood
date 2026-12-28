@@ -1,0 +1,9 @@
+/// A catalogue of every `sang` component.
+Package {
+    name: "gallery"
+    entry: "gallery.main"
+    deps: [
+        Dep { name: "sang", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}
