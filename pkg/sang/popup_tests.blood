@@ -1,0 +1,297 @@
+namespace sang.popup_tests
+
+const CITIES: [str; 4] = ["Osaka", "Oslo", "Paris", "São Paulo"]
+const VIEWS: [str; 3] = ["Day", "Week", "Month"]
+const DAY: std.time.Date = std.time.Date { year: 2026, month: 12, day: 28 }
+
+@derive(Eq) enum Msg {
+    Menu(sang.Popup), Item(u64), Drawer(bool), View(u64), Hit
+    Text(str), Popup(sang.Popup), City(u64)
+    Calendar(sang.DatePopup), Date(std.time.Date), Toggle, Role(u64)
+}
+
+struct App {
+    /// Which component to draw.
+    show: str
+    menu: sang.Popup = sang.Popup {}
+    item: Option<u64> = .None
+    drawer: bool = false
+    view: u64 = 0
+    text: str = ""
+    popup: sang.Popup = sang.Popup {}
+    city: Option<u64> = .None
+    calendar: sang.DatePopup = sang.DatePopup { cursor: DAY }
+    date: Option<std.time.Date> = .None
+    open: bool = false
+    role: Option<u64> = .None
+    hits: u64 = 0
+    now: u64 = 0
+}
+
+priv fn items() -> [sang.MenuItem; 4] {
+    [
+        sang.MenuItem { label: "Rename" }, sang.MenuItem { label: "Move", disabled: true }
+        sang.MenuItem { label: "Copy" }, sang.MenuItem { label: "Delete", danger: true }
+    ]
+}
+
+/// Compiling this is the test: an app can wrap a component and pass its own body on.
+priv fn section(mut v: ui.View<Msg>, t: sang.Theme, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    sang.card(mut v, t, key, title, "", .{}) { mut v =>
+        sang.divider(mut v, t, "line")
+        body(mut v)
+    }
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = sang.Theme.light()
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            if s.show == "menu" { sang.menu(mut v, t, "it", "Actions", items(), s.menu, |p| .Menu(p), |i| .Item(i)) }
+            if s.show == "city" { sang.autocomplete(mut v, t, "it", "City", s.text, CITIES, s.popup, |move x| .Text(move x), |p| .Popup(p), |i| .City(i)) }
+            if s.show == "date" { sang.date_field(mut v, t, "it", "Date", s.date, s.calendar, |p| .Calendar(p), |d| .Date(d), max: .Some(std.time.add_days(DAY, 3))) }
+            if s.show == "select" { sang.select(mut v, t, "it", "Role", VIEWS, s.role, s.open, .Toggle, |i| .Role(i)) }
+            if s.show == "view" { sang.toggle_group(mut v, t, "it", VIEWS, s.view, |i| .View(i)) }
+            if s.show == "tip" {
+                section(mut v, t, "card", "Tips") { mut v =>
+                    sang.tooltip(mut v, t, "it", "More") { mut v => sang.button(mut v, t, "button", "Go", .Hit) }
+                }
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 330.0 })
+            v.button_box("under", "Under", .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), .Hit)
+        }
+        sang.drawer(mut v, t, "drawer", s.drawer, "Filters", .Drawer(false), .{ side: .Left, width: 200.0 }) { mut v =>
+            sang.button(mut v, t, "in", "Inside", .Hit)
+        }
+    }
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Menu(p) => s.menu = p
+        .Item(i) => { s.item = .Some(i); s.menu = sang.Popup {} }
+        .Drawer(x) => s.drawer = x
+        .View(i) => s.view = i
+        .Hit => s.hits += 1
+        .Text(x) => { s.text = move x; s.popup = sang.Popup.shown() }
+        .Popup(p) => s.popup = p
+        .City(i) => { s.city = .Some(i); s.text = CITIES[i].clone(); s.popup = sang.Popup {} }
+        .Calendar(p) => s.calendar = p
+        .Date(d) => { s.date = .Some(d); s.calendar = sang.DatePopup { cursor: d } }
+        .Toggle => s.open = !s.open
+        .Role(i) => { s.role = .Some(i); s.open = false }
+    }
+    move cmds
+}
+
+priv fn it() -> ui.Id { ui.key("root").child("page").child("it") }
+
+/// Draws, and lets a second pass so that fades end: `ui` ignores clicks on what is still transparent.
+priv fn frame(mut s: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.Window.headless(.Light)
+    for _ in 0..2 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        s.now += 1_000_000_000
+        w.input_with(mut s, .Tick { now_ns: s.now }, draw, on)
+    }
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn start(mut s: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(mut s, mut w)
+    move w
+}
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    frame(mut s, mut w)
+}
+
+priv fn press(mut s: App, mut w: ui.Scene<Msg>, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, draw, on)
+    frame(mut s, mut w)
+}
+
+test "a menu moves past disabled entries, goes round and picks with Enter" {
+    let s = App { show: "menu" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    assert s.menu.open && s.menu.at is .None
+    press(mut s, mut w, .Down)
+    assert s.menu.at == .Some(0)
+    press(mut s, mut w, .Down)
+    assert s.menu.at == .Some(2)
+    press(mut s, mut w, .End)
+    assert s.menu.at == .Some(3)
+    press(mut s, mut w, .Down)
+    assert s.menu.at == .Some(0)
+    press(mut s, mut w, .Up)
+    press(mut s, mut w, .Enter)
+    assert s.item == .Some(3) && !s.menu.open
+}
+
+test "a menu closes on Escape, Tab or a click outside, which doesn't reach the page" {
+    let s = App { show: "menu" }
+    let w = start(mut s)
+    let trigger = it().child("trigger").child("action")
+    for key in [ui.KeyIn.Escape, ui.KeyIn.Tab] {
+        click(mut s, mut w, trigger)
+        assert s.menu.open
+        press(mut s, mut w, key)
+        assert !s.menu.open
+    }
+    click(mut s, mut w, trigger)
+    click(mut s, mut w, ui.key("root").child("page").child("under"))
+    assert !s.menu.open && s.hits == 0
+    click(mut s, mut w, trigger)
+    click(mut s, mut w, trigger)
+    assert !s.menu.open
+}
+
+test "a menu ignores a click on a disabled entry and takes one on an enabled entry" {
+    let s = App { show: "menu", menu: sang.Popup.shown() }
+    let w = start(mut s)
+    let panel = it().child("popup").child("panel")
+    click(mut s, mut w, panel.index(1).child("item"))
+    assert s.item is .None
+    s.menu = sang.Popup.shown()
+    frame(mut s, mut w)
+    click(mut s, mut w, panel.index(2).child("item"))
+    assert s.item == .Some(2)
+}
+
+test "next_item gives up when every entry is disabled" {
+    let off: [sang.MenuItem; 2] = [sang.MenuItem { label: "a", disabled: true }, sang.MenuItem { label: "b", disabled: true }]
+    assert sang.next_item(off, .None, false) is .None
+    assert sang.next_item(items(), .None, true) == .Some(3)
+}
+
+test "an autocomplete filters as you type and picks the original index" {
+    let s = App { show: "city" }
+    let w = start(mut s)
+    w.input_with(mut s, .Focus { id: it().child("input") }, draw, on)
+    w.input_with(mut s, .Commit { text: "PA" }, draw, on)
+    frame(mut s, mut w)
+    assert s.popup.open
+    let panel = it().child("popup").child("panel")
+    assert w.rect_of(panel.index(0)) is .None && w.rect_of(panel.index(2)) is .Some
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Enter)
+    assert s.city == .Some(3) && s.text == "São Paulo" && !s.popup.open
+    s.text = ""
+    press(mut s, mut w, .Down)
+    click(mut s, mut w, panel.index(1).child("item"))
+    assert s.city == .Some(1) && !s.popup.open
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Tab)
+    assert !s.popup.open
+}
+
+test "matching ignores case and spaces around the query, and stops at the limit" {
+    assert sang.matching(CITIES, " OS ", 9) == [0, 1]
+    assert sang.matching(CITIES, "", 2) == [0, 1]
+    assert sang.matching(CITIES, "são", 9) == [3]
+    assert sang.matching(CITIES, "x", 9).len() == 0
+}
+
+test "a date field moves by day, week and month, and refuses days out of range" {
+    let s = App { show: "date" }
+    let w = start(mut s)
+    click(mut s, mut w, it().child("trigger").child("action"))
+    assert s.calendar.open
+    press(mut s, mut w, .Right)
+    press(mut s, mut w, .Down)
+    assert std.time.format_date(s.calendar.cursor) == "2027-01-05"
+    press(mut s, mut w, .Enter)
+    assert s.date is .None && s.calendar.open
+    press(mut s, mut w, .PageUp)
+    press(mut s, mut w, .Enter)
+    let .Some(d) = s.date else { assert false; return }
+    assert std.time.format_date(d) == "2026-12-05" && !s.calendar.open
+
+    click(mut s, mut w, it().child("trigger").child("action"))
+    // December 2026 starts on a Tuesday, so the first row is 30 November to 6 December.
+    click(mut s, mut w, it().child("popup").child("panel").child("calendar").index(0).index(1).child("day"))
+    let .Some(e) = s.date else { assert false; return }
+    assert std.time.format_date(e) == "2026-12-01"
+}
+
+test "a calendar starts on the right day in either week order" {
+    assert std.time.format_date(sang.calendar_start(DAY, false)) == "2026-11-30"
+    assert std.time.format_date(sang.calendar_start(DAY, true)) == "2026-11-29"
+    // A month that starts on the first day of the week has no days of the month before.
+    let june = std.time.Date { year: 2026, month: 6, day: 15 }
+    assert std.time.format_date(sang.calendar_start(june, false)) == "2026-06-01"
+    assert std.time.format_date(sang.calendar_start(june, true)) == "2026-05-31"
+}
+
+test "a select takes the arrow keys and closes on a click outside" {
+    let s = App { show: "select" }
+    let w = start(mut s)
+    let trigger = it().child("trigger").child("action")
+    click(mut s, mut w, trigger)
+    click(mut s, mut w, ui.key("root").child("page").child("under"))
+    assert !s.open && s.hits == 0
+    w.input_with(mut s, .Focus { id: trigger }, draw, on)
+    press(mut s, mut w, .Down)
+    assert s.role == .Some(0)
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Down)
+    assert s.role == .Some(2)
+    press(mut s, mut w, .Home)
+    press(mut s, mut w, .Up)
+    assert s.role == .Some(0)
+}
+
+test "a toggle group takes clicks and arrow keys" {
+    let s = App { show: "view" }
+    let w = start(mut s)
+    click(mut s, mut w, it().index(1).child("action"))
+    assert s.view == 1
+    press(mut s, mut w, .Right)
+    press(mut s, mut w, .Right)
+    assert s.view == 0
+    press(mut s, mut w, .Left)
+    assert s.view == 2
+}
+
+test "a tooltip shows only while the pointer is over its control" {
+    let s = App { show: "tip" }
+    let w = start(mut s)
+    let tip = ui.key("root").child("page").child("card").child("it")
+    let .Some(r) = w.rect_of(tip.child("button")) else { assert false; return }
+    assert w.rect_of(tip.child("anchor")) is .None
+    w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, draw, on)
+    frame(mut s, mut w)
+    assert w.rect_of(tip.child("anchor").child("tip")) is .Some
+    w.input_with(mut s, .Move { x: 490.0, y: 590.0 }, draw, on)
+    frame(mut s, mut w)
+    assert w.rect_of(tip.child("anchor")) is .None
+}
+
+test "a drawer keeps clicks inside and closes from outside, its cross or Escape" {
+    let s = App { show: "", drawer: true }
+    let w = start(mut s)
+    let panel = ui.key("root").child("drawer").child("side").child("panel")
+    click(mut s, mut w, panel.child("in").child("action"))
+    assert s.hits == 1 && s.drawer
+    click(mut s, mut w, panel.child("head").child("close").child("action"))
+    assert !s.drawer
+    s.drawer = true
+    frame(mut s, mut w)
+    press(mut s, mut w, .Escape)
+    assert !s.drawer
+    s.drawer = true
+    frame(mut s, mut w)
+    click(mut s, mut w, ui.key("root").child("drawer").child("backdrop"))
+    assert !s.drawer && s.hits == 1
+}

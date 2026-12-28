@@ -4,3 +4,5 @@ Run `blood check` and `blood test` after edits. After a visual change, build the
 both themes (`--dark`).
 Components take colours from `Theme`, never literals. Mix tints with `tint` or `ToneSet`, not `with_alpha`: `ui` blends
 translucent fills in linear light, which looks grey on light themes and too bright on dark ones.
+`ui` ignores clicks on fully transparent nodes, so a test must send `.Tick` to end a fade before it clicks (see `frame` in
+`popup_tests.blood`).
