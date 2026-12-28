@@ -1,0 +1,117 @@
+/// Alerts, progress, skeletons, dialogs and snackbars.
+namespace sang
+
+priv fn tone_icon(tone: Tone) -> str {
+    match tone {
+        .Success => "checkmark.circle"
+        .Warning => "exclamationmark.triangle"
+        .Error => "exclamationmark.circle"
+        .Primary | .Secondary | .Info | .Neutral => "info.circle"
+    }
+}
+
+/// A message in the page. `body` may be empty.
+pub fn alert<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, tone: Tone, title: str, body: str) {
+    let c = t.tone(tone)
+    let st = v.style(ui.Style { radius: t.radius, bg: .Some(c.soft) })
+    v.row(key, ui.Box { gap: 11.0, pad: ui.Insets.xy(15.0, 12.0), style: st }) { mut v =>
+        v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", tone_icon(tone), 18.0, c.ink)
+        }
+        v.col("content", ui.Box { gap: 3.0 }) { mut v =>
+            let title_st = v.style(ui.Style { font: theme_font(t, 14.0, ui.FACE_SEMIBOLD, .Left), color: .Some(c.ink) })
+            v.text_box("title", title, .Fill, .Hug, title_st)
+            if body != "" { text(mut v, t, "body", body, variant: .BodySmall, fill: true) }
+        }
+    }
+}
+
+/// A bar filled to `value`, from 0 to 1, across the parent's width.
+pub fn linear_progress<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, value: f32, tone: Tone = .Primary) {
+    let c = t.tone(tone)
+    let x = ui.clamp01(value)
+    let cols: [ui.GridTrack; 2] = if x <= 0.0 {
+        [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }]
+    } else if x >= 1.0 {
+        [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }]
+    } else {
+        [.Fr { n: x }, .Fr { n: 1.0 - x }]
+    }
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(c.main.with_alpha(0.2)), clip_children: true })
+    v.grid(key, ui.Box { h: .Fixed { pt: 6.0 }, style: st }, cols) { mut v =>
+        v.describe(0u8, label)
+        v.describe_range(x, 0.0, 1.0)
+        let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(c.main), opacity: if x > 0.0 { 1.0 } else { 0.0 } })
+        v.rect("fill", ui.Box { h: .Fixed { pt: 6.0 }, style: fill })
+        v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
+    }
+}
+
+/// A spinner for work of unknown length.
+pub fn circular_progress<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, size: f32 = 28.0, tone: Tone = .Primary) {
+    ui.kit.spinner(mut v, key, size, t.tone(tone).main)
+}
+
+/// A grey placeholder for content that is still loading.
+pub fn skeleton<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, w: ui.Sizing, h: f32) {
+    let st = v.style(ui.Style { radius: std.num.min<f32>(t.radius, h * 0.5), bg: .Some(tint(t, 0.1)) })
+    v.rect(key, ui.Box { w, h: .Fixed { pt: h }, style: st })
+    v.decorative()
+}
+
+/// A modal dialog. Put it last inside a `stack` that fills the window. A click outside or Escape
+/// sends `close`. `body` draws the content, usually ending in `dialog_actions`.
+pub fn dialog<Msg: std.Clone>(mut v: ui.View<Msg>, t: Theme, key: str, open: bool, title: str, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    let scrim = v.style(ui.Style {
+        overlay: true, blocks_input: true, fade_enter: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.is_dark() { 0.6 } else { 0.4 }))
+    })
+    v.stack(key, ui.Box { h: .Fill, style: scrim }) { mut v =>
+        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(close.clone())
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            let panel = v.style(ui.Style { overlay: true, blocks_input: true, ..paper_style(t, .Floating) })
+            v.col("panel", ui.Box { w: .Fixed { pt: 440.0 }, gap: 14.0, pad: ui.Insets.all(24.0), style: panel }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, close.clone())
+                text(mut v, t, "title", title, variant: .H3, fill: true)
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// A right-aligned row for a dialog's buttons.
+pub fn dialog_actions<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.row("actions", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// A short message at the bottom of the window. Put it last inside a `stack` that fills the
+/// window. To hide it by itself, queue `cmds.after(...)` when you show it.
+pub fn snackbar<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, open: bool, message: str, action: str, move msg: Msg) {
+    if !open { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(24.0), style: layer }) { mut v =>
+        // Inverted: dark on a light theme, light on a dark one.
+        let bar = v.style(ui.Style {
+            overlay: true, blocks_input: true, fade_enter: true, fade_exit: true
+            radius: t.radius, bg: .Some(t.palette.text)
+            shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.28
+        })
+        v.row("bar", ui.Box { w: .Hug, align: .Center, gap: 18.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 8.0 }, style: bar }) { mut v =>
+            v.text("message", message, v.style(ui.Style { font: t.font(.Body, .Left), color: .Some(t.palette.background) }))
+            v.describe_live_polite()
+            let st = v.style(ui.Style {
+                font: theme_font(t, 13.0, ui.FACE_SEMIBOLD, .Center), pad: ui.Insets.xy(10.0, 6.0), radius: t.radius * 0.75
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(t.palette.background.with_alpha(0.16))
+                color: .Some(t.palette.background)
+                focus_for: v.scope_id().child("action")
+            })
+            v.button_box("action", action, .Hug, .Fixed { pt: 30.0 }, st, move msg)
+        }
+    }
+}
