@@ -5,15 +5,21 @@ namespace gallery
 
 const W: f32 = 1080.0
 const H: f32 = 780.0
-const PAGES: [str; 5] = ["Buttons", "Inputs", "Data", "Navigation", "Feedback"]
-const ICONS: [str; 5] = ["hand.tap", "slider.horizontal.3", "tablecells", "map", "bell"]
+const PAGES: [str; 7] = ["Buttons", "Inputs", "Pickers", "Data", "Navigation", "Feedback", "Overlays"]
+const ICONS: [str; 7] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "map", "bell", "square.on.square"]
 const ACCENTS: [u32; 4] = [0xc81e3au32, 0x1d5fd1u32, 0x0f766eu32, 0x7c3aedu32]
 const ACCENT_NAMES: [str; 4] = ["Blood", "Blue", "Teal", "Violet"]
 const ROLES: [str; 4] = ["Engineer", "Designer", "Product manager", "Other"]
 const PLANS: [str; 3] = ["Free", "Team", "Enterprise"]
+// Fixed, so that screenshots don't change from day to day.
+const TODAY: std.time.Date = std.time.Date { year: 2026, month: 12, day: 28 }
 const TABS: [str; 3] = ["Overview", "Activity", "Settings"]
 const STEPS: [str; 3] = ["Account", "Billing", "Review"]
 const CRUMBS: [str; 3] = ["Home", "Projects", "sang"]
+const VIEWS: [str; 3] = ["Day", "Week", "Month"]
+const CITIES: [str; 10] = [
+    "Amsterdam", "Berlin", "Kyoto", "London", "Nairobi", "New York", "Osaka", "Paris", "São Paulo", "東京 Tokyo"
+]
 const PEOPLE: [[str; 3]; 4] = [
     ["Aiko Tanaka", "Engineer", "128"], ["Ben Ortiz", "Designer", "94"]
     ["Chloe Martin", "Product manager", "57"], ["Dev Patel", "Engineer", "203"]
@@ -24,7 +30,9 @@ pub enum Msg {
     Page(u64), Accent(u64), Dark, Hit, Load
     Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
     Tab(u64), Table(u64), Step(u64), Open(u64), Filter
-    Dialog(bool), Snack(bool)
+    Dialog(bool), Snack(bool), Drawer(bool)
+    View(u64), City(str), CityPopup(sang.Popup), CityPick(u64)
+    DatePopup(sang.DatePopup), Date(std.time.Date), Menu(sang.Popup), MenuPick(u64)
 }
 
 pub struct State {
@@ -48,6 +56,14 @@ pub struct State {
     pub filter: bool = true
     pub dialog: bool = false
     pub snack: bool = false
+    pub drawer: bool = false
+    pub view: u64 = 1
+    pub city: str = ""
+    pub city_popup: sang.Popup = sang.Popup {}
+    pub date: Option<std.time.Date> = .None
+    pub date_popup: sang.DatePopup = sang.DatePopup { cursor: TODAY }
+    pub menu: sang.Popup = sang.Popup {}
+    pub picked: str = "nothing yet"
 }
 
 fn theme(s: State) -> sang.Theme {
@@ -116,6 +132,44 @@ fn inputs(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
             sang.radio_group(mut v, t, "plan", PLANS, s.plan, |i| .Plan(i))
         }
     }
+}
+
+fn pickers(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    sang.card(mut v, t, "toggle", "Toggle group", "", .{}) { mut v =>
+        v.row("row", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            sang.toggle_group(mut v, t, "view", VIEWS, s.view, |i| .View(i))
+            sang.toggle_group(mut v, t, "small", VIEWS, s.view, |i| .View(i), size: .Sm, tone: .Neutral)
+        }
+    }
+    v.row("cols", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "city", "Autocomplete", "", .{}) { mut v =>
+            sang.autocomplete(mut v, t, "city", "City", s.city, CITIES, s.city_popup, |move x| .City(move x), |p| .CityPopup(p), |i| .CityPick(i), helper: "Type, or press Down for the list")
+        }
+        sang.card(mut v, t, "date", "Date", "", .{}) { mut v =>
+            sang.date_field(mut v, t, "due", "Due date", s.date, s.date_popup, |p| .DatePopup(p), |d| .Date(d), today: .Some(TODAY), min: .Some(std.time.add_days(TODAY, -10)), helper: "Up to 10 days ago")
+        }
+    }
+}
+
+fn overlays(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
+    let items: [sang.MenuItem; 5] = [
+        sang.MenuItem { label: "Rename", icon: "pencil" }
+        sang.MenuItem { label: "Duplicate", icon: "doc.on.doc", shortcut: "⌘D" }
+        sang.MenuItem { label: "Move", icon: "folder", disabled: true }
+        sang.MenuItem { label: "Archive", icon: "archivebox" }
+        sang.MenuItem { label: "Delete", icon: "trash", danger: true, divider: true }
+    ]
+    sang.card(mut v, t, "menu", "Menu", "", .{}) { mut v =>
+        sang.menu(mut v, t, "actions", "Actions", items, s.menu, |p| .Menu(p), |i| .MenuPick(i))
+        sang.text(mut v, t, "picked", "Picked: ${s.picked}", variant: .Caption, ink: .Muted)
+    }
+    sang.card(mut v, t, "tips", "Tooltips", "Point at a button", .{}) { mut v =>
+        v.row("row", ui.Box { gap: 10.0 }) { mut v =>
+            sang.tooltip(mut v, t, "like", "Add to favourites") { mut v => sang.icon_button(mut v, t, "button", "Add to favourites", "heart", .Hit) }
+            sang.tooltip(mut v, t, "share", "Anyone with the link can view") { mut v => sang.button(mut v, t, "button", "Share", .Hit, variant: .Soft) }
+        }
+    }
+    sang.card(mut v, t, "drawer", "Drawer", "", .{}) { mut v => sang.button(mut v, t, "open", "Open filters", .Drawer(true), variant: .Outlined, start_icon: "line.3.horizontal.decrease") }
 }
 
 fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
@@ -208,12 +262,19 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     match s.page {
                         0 => buttons(s, t, mut v)
                         1 => inputs(s, t, mut v)
-                        2 => data(s, t, mut v)
-                        3 => navigation(s, t, mut v)
-                        _ => feedback(s, t, mut v)
+                        2 => pickers(s, t, mut v)
+                        3 => data(s, t, mut v)
+                        4 => navigation(s, t, mut v)
+                        5 => feedback(s, t, mut v)
+                        _ => overlays(s, t, mut v)
                     }
                 }
             }
+        }
+        sang.drawer(mut v, t, "drawer", s.drawer, "Filters", .Drawer(false), .{}) { mut v =>
+            sang.checkbox(mut v, t, "terms", "Only mine", sang.Check.of(s.terms), .Terms)
+            sang.switch(mut v, t, "news", "Include archived", s.news, .News)
+            sang.button(mut v, t, "apply", "Apply", .Drawer(false), full_width: true)
         }
         sang.dialog(mut v, t, "dialog", s.dialog, "Delete this project?", .Dialog(false)) { mut v =>
             sang.text(mut v, t, "body", "Its files and history will be gone for everyone. You can't undo this.", ink: .Muted, fill: true)
@@ -250,6 +311,15 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Open(i) => s.section = if s.section == i { PAGES.len() } else { i }
         .Filter => s.filter = false
         .Dialog(x) => s.dialog = x
+        .Drawer(x) => s.drawer = x
+        .View(i) => s.view = i
+        .City(x) => { s.city = move x; s.city_popup = sang.Popup.shown() }
+        .CityPopup(p) => s.city_popup = p
+        .CityPick(i) => { s.city = CITIES[i].clone(); s.city_popup = sang.Popup {} }
+        .DatePopup(p) => s.date_popup = p
+        .Date(d) => { s.date = .Some(d); s.date_popup = sang.DatePopup { cursor: d } }
+        .Menu(p) => s.menu = p
+        .MenuPick(i) => { s.picked = "entry ${i + 1}"; s.menu = sang.Popup {} }
         .Snack(x) => {
             s.snack = x
             if x { cmds.after(std.time.millis(4000), .Snack(false)) }
@@ -259,16 +329,22 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 }
 
 /// Draws one frame without a window and saves it as a PNG.
-fn snap(s: State, path: str) -> u8 needs { ui.WindowHost } {
+fn snap(s: State, path: str, hover: bool) -> u8 needs { ui.WindowHost } {
     let sh = ui.Window.open(W, H, "sang", if s.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let scene = ui.Scene.new<Msg>(W, H)
-    // The second step lets fades and springs that start on the first one settle.
-    for i in 0..2u64 {
+    // The later steps let fades and springs that start on the first one settle.
+    for i in 0..3u64 {
         scene.input_with(mut s.clone(), .Tick { now_ns: (i + 1) * 2_000_000_000 }, draw, on)
         let kind = scene.step_host_with(s, mut sh, draw)
         let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame())
+        if hover {
+            let tips = ui.key("root").child("app").child("main").child("page:6").child("tips")
+            if scene.rect_of(tips.child("row").child("share")) is .Some(r) {
+                scene.input_with(mut s.clone(), .Move { x: r.x + 10.0, y: r.y + 10.0 }, draw, on)
+            }
+        }
     }
     if sh.screenshot(path) { 0u8 } else { 3u8 }
 }
@@ -278,12 +354,18 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let s = State {}
         let out = ""
+        let hover = false
         let i: u64 = 0
         while i < args.len() {
+            if args[i] == "--hover" { hover = true }
             if args[i] == "--dark" { s.dark = true }
             if args[i] == "--dialog" { s.dialog = true }
             if args[i] == "--snack" { s.snack = true }
+            if args[i] == "--drawer" { s.drawer = true }
             if args[i] == "--select" { s.role_open = true }
+            if args[i] == "--menu" { s.menu = sang.Popup { open: true, at: .Some(1) } }
+            if args[i] == "--city" { s.city = "o"; s.city_popup = sang.Popup { open: true, at: .Some(1) } }
+            if args[i] == "--date" { s.date = .Some(TODAY); s.date_popup.open = true }
             if i + 1 < args.len() {
                 if args[i] == "--snap" { out = args[i + 1].clone() }
                 if args[i] == "--page" { s.page = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, PAGES.len() - 1) }
@@ -291,7 +373,7 @@ pub fn main() -> u8 {
             }
             i += 1
         }
-        if out != "" { return snap(s, out) }
+        if out != "" { return snap(s, out, hover) }
         let sh = ui.Window.open(W, H, "sang", .Light, ui.SurfaceMode.Standard { min_w_pt: 860.0, min_h_pt: 520.0 })
         if !sh.is_open() { return 2u8 }
         defer sh.close()
