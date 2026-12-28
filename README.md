@@ -59,6 +59,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `time` | `time_field`, `clock` |
 | `dial` | `dial`, the clock face of `time_field` with `face: .Dial` |
 | `popup` | `menu`, `autocomplete`, `toggle_group`, `tooltip`, `drawer` |
+| `picks` | `multi_autocomplete`, with its state `Picks` |
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
 | `data` | `chip`, `chip_action`, `badge`, `avatar`, `table`, `data_table` |
@@ -73,6 +74,8 @@ as in `ui`: a component draws the value it is given and sends a message.
 - `text_area` has a fixed width and grows with its text: `ui` doesn't tell a component how wide it is. Line ends in pasted
   text become spaces, because `ui` removes them before a component sees the text. Screen readers get its name and
   selection, not all of its text.
+- `multi_autocomplete` has a fixed width too. Once it has chips, screen readers get its name as its value, because a name would
+  show as a hint. Tab stops on each chip.
 - Menus, dropdowns, calendars and tooltips always open downwards, even at the bottom of the window. `ui` doesn't tell a
   component where it is.
 - A click outside an open menu, dropdown or calendar closes it only within the same scroll area. A click elsewhere, such

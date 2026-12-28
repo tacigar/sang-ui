@@ -1,0 +1,213 @@
+/// An autocomplete for any number of values, shown as chips in its field.
+namespace sang
+
+/// The state of a `multi_autocomplete`.
+pub struct Picks {
+    /// What was chosen or typed, in that order. No two are the same but for case.
+    pub values: Vec<str> = []
+    /// The text being typed.
+    pub text: str = ""
+    pub popup: Popup = Popup {}
+}
+
+@derive(Eq)
+pub enum PicksAct {
+    Text(str)
+    Popup(Popup)
+    /// The rest come from a click too, so they name the field, which gets the keyboard focus back.
+    Add { value: str, field: ui.Id }
+    Remove { at: u64, field: ui.Id }
+    Clear { field: ui.Id }
+    Open { open: bool, field: ui.Id }
+}
+
+fn same_text(a: str, b: str) -> bool { std.text.lower(a.trim()) == std.text.lower(b.trim()) }
+
+pub fn Picks.has(s: Picks, value: str) -> bool {
+    for x in s.values { if same_text(x, value) { return true } }
+    false
+}
+
+/// Does what the component asked for. The suggestions stay open while adding.
+pub fn Picks.apply<Msg>(mut s: Picks, move act: PicksAct, mut cmds: ui.Cmds<Msg>) {
+    match move act {
+        .Text(x) => { s.text = move x; s.popup = Popup.shown() }
+        .Popup(p) => s.popup = p
+        .Add { value, field } => {
+            if value.trim() != "" && !s.has(value) { s.values.push(value.trim().clone()) }
+            // The typed text narrowed the list, so its entries are elsewhere now.
+            if s.text != "" { s.popup.at = .None }
+            s.text = ""
+            cmds.focus(field)
+        }
+        .Remove { at, field } => {
+            let left: Vec<str> = []
+            for i in 0..s.values.len() { if i != at { left.push(s.values[i].clone()) } }
+            s.values = move left
+            cmds.focus(field)
+        }
+        .Clear { field } => { s.values = []; s.text = ""; s.popup = Popup {}; cmds.focus(field) }
+        .Open { open, field } => { s.popup = Popup { open }; cmds.focus(field) }
+    }
+}
+
+pub struct PicksProps {
+    pub helper: str = ""
+    /// Non-empty: replaces `helper` and turns the field red.
+    pub error: str = ""
+    pub tone: Tone = .Primary
+    pub required: bool = false
+    /// Take any text, not only the options: Enter adds what was typed.
+    pub free: bool = false
+    /// The options are on their way.
+    pub loading: bool = false
+    /// In points. The chips wrap within it.
+    pub width: f32 = 320.0
+}
+
+const CHIP_H: f32 = 26.0
+const CHIP_GAP: f32 = 4.0
+
+/// The line of each chip, then that of the input, which needs `input` pt.
+fn chip_lines(widths: Vec<f32>, room: f32, input: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let line: u64 = 0
+    let x: f32 = 0.0
+    for i in 0..widths.len() + 1 {
+        let w = if i < widths.len() { widths[i] } else { std.num.min<f32>(input, room) }
+        if x > 0.0 && x + w > room { line += 1; x = 0.0 }
+        out.push(line)
+        x += w + CHIP_GAP
+    }
+    out
+}
+
+/// The indexes of the options that contain the typed text and aren't chosen yet: at most `limit`, in order.
+fn picks_left(s: Picks, options: [str], limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in matching(options, s.text, options.len()) {
+        if out.len() >= limit { break }
+        if !s.has(options[i]) { out.push(i) }
+    }
+    out
+}
+
+/// A text field that suggests options and keeps any number of them as chips. The caller owns a `Picks`, and answers with
+/// `picks.apply(act, mut cmds)`. Options that are chosen aren't suggested again.
+/// Up and Down move, Enter adds, Backspace in an empty field removes the last chip, and Escape or Tab closes.
+/// The field is `key/box/chips/last/input`; chips are `key/box/chips/<line:0, line:1, ... or last>/<index>/action`; suggestions are `key/popup/panel/<option index>/item`, and with `free` the last
+/// one is `key/popup/panel/add/item`, which adds the typed text. The buttons at the end are `key/box/clear/action` and
+/// `key/box/open/action`.
+pub fn multi_autocomplete<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, label: str, state: Picks, options: [str], send: |move PicksAct| -> Msg,
+    p: PicksProps = PicksProps {},
+) {
+    let bad = p.error != ""
+    let open = state.popup.open
+    let some = state.values.len() > 0
+    let typed = state.text.trim().clone()
+    let found = picks_left(state, options, 7)
+    // An option typed in full is that option, whatever its case.
+    let exact: Option<u64> = .None
+    for i in 0..options.len() { if typed != "" && same_text(options[i], typed) { exact = .Some(i) } }
+    let extra = p.free && typed != "" && exact is .None && !state.has(typed)
+    let n = found.len() + (if extra { 1 } else { 0 })
+    let at: Option<u64> = if open && state.popup.at is .Some(i) && i < n { .Some(i) } else { .None }
+
+    let ends: f32 = (if some || typed != "" { 28.0 } else { 0.0 }) + (if options.len() > 0 { 28.0 } else { 0.0 })
+    let room = std.num.max<f32>(p.width - 12.0 - ends, 60.0)
+    let font = theme_font(t, 12.5, ui.FACE_MEDIUM, .Left)
+    let widths: Vec<f32> = []
+    for x in state.values { widths.push(std.num.min<f32>(v.measure_text(x, font) + 35.0, room)) }
+    let need = v.measure_text(state.text, theme_font(t, 14.0, ui.FACE_REGULAR, .Left)) + 14.0
+    let lines = chip_lines(widths, room, std.num.max<f32>(need, 40.0))
+    let last = lines[widths.len()]
+
+    v.col(key, ui.Box { w: .Fixed { pt: p.width } }) { mut v =>
+        field_label(mut v, t, label, bad, p.required)
+        let field = v.scope_id().child("box").child("chips").child("last").child("input")
+        let look = field_style(t, p.tone, !some && state.text == "", bad, open, 0.0, field)
+        let frame = v.style(ui.Style { pad: ui.Insets.xy(6.0, 5.0), ..look })
+        v.row("box", ui.Box { min_h: 38.0, align: .Center, style: frame }) { mut v =>
+            v.col("chips", ui.Box { gap: CHIP_GAP }) { mut v =>
+                for k in 0..last {
+                    v.row("line:${k}", ui.Box { gap: CHIP_GAP }) { mut v =>
+                        for i in 0..widths.len() {
+                            if lines[i] == k { pick_chip(mut v, t, p.tone, i, state.values[i], widths[i], font, send(.Remove { at: i, field })) }
+                        }
+                    }
+                }
+                // The input stays under one parent whatever its line, or it would lose the focus.
+                v.row("last", ui.Box { gap: CHIP_GAP, align: .Center }) { mut v =>
+                    for i in 0..widths.len() {
+                        if lines[i] == last { pick_chip(mut v, t, p.tone, i, state.values[i], widths[i], font, send(.Remove { at: i, field })) }
+                    }
+                    let st = v.style(ui.Style {
+                        font: theme_font(t, 14.0, ui.FACE_REGULAR, .Left), color: look.color, caret_ink: look.caret_ink
+                        bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 6.0, top: 4.0, right: 2.0, bottom: 4.0 }
+                    })
+                    // `ui` shows the name of an empty field as its hint, which would look odd after chips. A clear colour would hide
+                    // the text of an input method too, so the field has no name then, and says it as its value.
+                    let nameless = some && state.text == ""
+                    v.field("input", if nameless { "" } else { label }, state.text, .{ h: .Fixed { pt: CHIP_H }, style: st }, |move x| send(.Text(move x)))
+                    if nameless { v.describe(0u8, label) }
+                    if n > 0 {
+                        let (up, down): (u64, u64) = match at {
+                            .Some(i) => (if i == 0 { n - 1 } else { i - 1 }, if i + 1 >= n { 0 } else { i + 1 })
+                            .None => (n - 1, 0)
+                        }
+                        v.on_key(.Down, ui.Mods {}, send(.Popup(Popup { open: true, at: .Some(down) })))
+                        v.on_key(.Up, ui.Mods {}, send(.Popup(Popup { open: true, at: .Some(up) })))
+                    }
+                    if at is .Some(i) && i < found.len() {
+                        v.on_key(.Enter, ui.Mods {}, send(.Add { value: options[found[i]].clone(), field }))
+                    } else if exact is .Some(i) {
+                        v.on_key(.Enter, ui.Mods {}, send(.Add { value: options[i].clone(), field }))
+                    } else if p.free && typed != "" {
+                        v.on_key(.Enter, ui.Mods {}, send(.Add { value: typed.clone(), field }))
+                    }
+                    if some && state.text == "" { v.on_key(.Backspace, ui.Mods {}, send(.Remove { at: state.values.len() - 1, field })) }
+                }
+            }
+            if some || typed != "" { step_button(mut v, t, "clear", "Clear ${label}", "xmark", false, send(.Clear { field })) }
+            if options.len() > 0 {
+                step_button(mut v, t, "open", if open { "Close ${label}" } else { "Open ${label}" }, if open { "chevron.up" } else { "chevron.down" }, false, send(.Open { open: !open, field }))
+            }
+        }
+        if open {
+            v.key(.Escape, ui.Mods {}, send(.Popup(Popup {})))
+            v.key(.Tab, ui.Mods {}, send(.Popup(Popup {})))
+            let note = popup_note(n, p.free, p.loading)
+            if n > 0 || note != "" {
+                let panel = popup(mut v, t, .{}, send(.Popup(Popup {})))
+                if note != "" { popup_line(mut v, t, note) }
+                for i in 0..found.len() {
+                    let ix = found[i]
+                    v.row_ix(ix, ui.Box {}) { mut v => option_row(mut v, t, p.tone, options[ix], false, at == .Some(i), send(.Add { value: options[ix].clone(), field })) }
+                }
+                if extra {
+                    v.row("add", ui.Box {}) { mut v => option_row(mut v, t, p.tone, "Add “${typed}”", false, at == .Some(found.len()), send(.Add { value: typed.clone(), field })) }
+                }
+                popup_end(mut v, move panel)
+            }
+        }
+        field_note(mut v, t, p.helper, p.error)
+    }
+}
+
+/// A chosen value, `w` pt wide. A click removes it.
+fn pick_chip<Msg>(mut v: ui.View<Msg>, t: Theme, tone: Tone, i: u64, label: str, w: f32, font: ui.Font, move msg: Msg) {
+    let c = t.tone(tone)
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: CHIP_H } }) { mut v =>
+        let st = v.style(ui.Style {
+            corners: .Capsule, font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
+            bg: .Some(c.soft), hover_bg: .Some(c.soft_hover), pressed_bg: .Some(c.soft_pressed)
+        })
+        v.button_box("action", "Remove ${label}", .Fill, .Fill, st, move msg)
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.text_box("label", label, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { font, color: .Some(c.ink), clip_children: true }))
+            icon(mut v, "cross", "xmark", 11.0, c.ink)
+        }
+    }
+}

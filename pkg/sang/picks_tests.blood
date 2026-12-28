@@ -1,0 +1,199 @@
+namespace sang.picks_tests
+
+const LANGS: [str; 5] = ["Blood", "Go", "Python", "Rust", "Swift"]
+
+@derive(Eq) enum Msg { Act(sang.PicksAct), City(str), CityPopup(sang.Popup), CityPick(u64) }
+
+struct App {
+    picks: sang.Picks = sang.Picks {}
+    free: bool = false
+    loading: bool = false
+    /// Draws the single `autocomplete`.
+    one: bool = false
+    now: u64 = 0
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = sang.Theme.light()
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        if s.one {
+            sang.autocomplete(mut v, t, "it", "City", s.picks.text, LANGS, s.picks.popup, |move x| .City(move x), |p| .CityPopup(p), |i| .CityPick(i), free: s.free, loading: s.loading)
+        } else {
+            sang.multi_autocomplete(mut v, t, "it", "Languages", s.picks, LANGS, |move a| .Act(move a), free: s.free, loading: s.loading, width: 300.0)
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 330.0 })
+    }
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Act(a) => s.picks.apply(move a, mut cmds)
+        .City(x) => s.picks.text = move x
+        .CityPopup(p) => s.picks.popup = p
+        .CityPick(i) => s.picks.text = LANGS[i].clone()
+    }
+    move cmds
+}
+
+priv fn it() -> ui.Id { ui.key("page").child("it") }
+priv fn input() -> ui.Id { it().child("box").child("chips").child("last").child("input") }
+priv fn chip(i: u64) -> ui.Id { it().child("box").child("chips").child("last").index(i).child("action") }
+priv fn panel() -> ui.Id { it().child("popup").child("panel") }
+
+priv fn frame(mut s: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.Window.headless(.Light)
+    for _ in 0..2 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        s.now += 1_000_000_000
+        w.input_with(mut s, .Tick { now_ns: s.now }, draw, on)
+    }
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn start(mut s: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 500.0, 600.0)
+    frame(mut s, mut w)
+    w.input_with(mut s, .Focus { id: input() }, draw, on)
+    move w
+}
+
+priv fn write(mut s: App, mut w: ui.Scene<Msg>, text: str) {
+    w.input_with(mut s, .Commit { text: text.clone() }, draw, on)
+    frame(mut s, mut w)
+}
+
+priv fn press(mut s: App, mut w: ui.Scene<Msg>, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, draw, on)
+    frame(mut s, mut w)
+}
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    w.input_with(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, on)
+    frame(mut s, mut w)
+}
+
+priv fn is(s: App, want: [str]) -> bool {
+    if s.picks.values.len() != want.len() { return false }
+    for i in 0..want.len() { if s.picks.values[i] != want[i] { return false } }
+    true
+}
+
+test "options are added with Enter, and aren't suggested again" {
+    let s = App {}
+    let w = start(mut s)
+    write(mut s, mut w, "o")
+    assert s.picks.popup.open && w.rect_of(panel().index(3)) is .None
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Enter)
+    assert is(s, ["Go"]) && s.picks.text == "" && s.picks.popup.open && s.picks.popup.at is .None
+    assert w.rect_of(panel().index(1)) is .None && w.rect_of(panel().index(3)) is .Some && w.eph.focus == input()
+    // With nothing typed, the place in the list stays, so that Enter can add one after another.
+    press(mut s, mut w, .Down)
+    press(mut s, mut w, .Enter)
+    press(mut s, mut w, .Enter)
+    assert is(s, ["Go", "Blood", "Python"])
+    press(mut s, mut w, .Escape)
+    assert !s.picks.popup.open
+}
+
+test "only free fields take text that isn't an option" {
+    let s = App {}
+    let w = start(mut s)
+    write(mut s, mut w, "Lua")
+    press(mut s, mut w, .Enter)
+    assert is(s, []) && s.picks.text == "Lua" && w.rect_of(panel().child("none")) is .Some
+    let f = App { free: true }
+    let w2 = start(mut f)
+    write(mut f, mut w2, " Lua ")
+    assert w2.rect_of(panel().child("none")) is .None && w2.rect_of(panel().child("add")) is .Some
+    press(mut f, mut w2, .Enter)
+    write(mut f, mut w2, "日本語")
+    press(mut f, mut w2, .Down)
+    press(mut f, mut w2, .Enter)
+    write(mut f, mut w2, "x")
+    click(mut f, mut w2, panel().child("add").child("item"))
+    assert is(f, ["Lua", "日本語", "x"]) && w2.eph.focus == input()
+}
+
+test "an option typed in another case is that option, and nothing is added twice" {
+    let s = App { free: true }
+    let w = start(mut s)
+    write(mut s, mut w, "rust")
+    assert w.rect_of(panel().child("add")) is .None
+    press(mut s, mut w, .Enter)
+    write(mut s, mut w, "RUST")
+    assert w.rect_of(panel().child("add")) is .None
+    press(mut s, mut w, .Enter)
+    assert is(s, ["Rust"]) && s.picks.text == ""
+    press(mut s, mut w, .Enter)
+    assert is(s, ["Rust"])
+}
+
+test "Backspace removes the last chip only when nothing is typed" {
+    let s = App { picks: sang.Picks { values: ["Go", "Rust"] } }
+    let w = start(mut s)
+    write(mut s, mut w, "a")
+    press(mut s, mut w, .Backspace)
+    assert s.picks.text == "" && is(s, ["Go", "Rust"])
+    press(mut s, mut w, .Backspace)
+    assert is(s, ["Go"])
+}
+
+test "clicks remove a chip, clear, open and pick, and the field gets the focus back" {
+    let s = App { picks: sang.Picks { values: ["Go", "Rust"] } }
+    let w = start(mut s)
+    click(mut s, mut w, chip(0))
+    assert is(s, ["Rust"]) && w.eph.focus == input()
+    click(mut s, mut w, it().child("box").child("open").child("action"))
+    assert s.picks.popup.open && w.eph.focus == input()
+    click(mut s, mut w, panel().index(0).child("item"))
+    assert is(s, ["Rust", "Blood"]) && w.eph.focus == input()
+    click(mut s, mut w, it().child("box").child("open").child("action"))
+    assert !s.picks.popup.open
+    click(mut s, mut w, it().child("box").child("clear").child("action"))
+    assert is(s, []) && w.eph.focus == input() && w.rect_of(it().child("box").child("clear")) is .None
+}
+
+test "a field with chips shows no hint, but still tells screen readers its name" {
+    let s = App { picks: sang.Picks { values: ["Go"] } }
+    let w = start(mut s)
+    let .Some(n) = w.a11y.node(input()) else { assert false; return }
+    assert n.value_len == 9
+}
+
+test "chips wrap inside the field, which grows and keeps the focus" {
+    let s = App { free: true }
+    let w = start(mut s)
+    let .Some(before) = w.rect_of(it().child("box")) else { assert false; return }
+    for word in ["a first one", "a second one", "a third one", "one that is much too long to fit on a line of this field"] {
+        write(mut s, mut w, word)
+        press(mut s, mut w, .Enter)
+        assert w.eph.focus == input()
+    }
+    assert s.picks.values.len() == 4
+    let (.Some(box), .Some(first), .Some(field)) = (w.rect_of(it().child("box")), w.rect_of(it().child("box").child("chips").child("line:0").index(0)), w.rect_of(input())) else { assert false; return }
+    assert before.h == 38.0 && box.h > 90.0 && box.w == 300.0
+    assert first.y >= box.y && field.y > first.y && field.y + field.h <= box.y + box.h && field.x + field.w <= box.x + box.w
+    let .Some(long) = w.rect_of(it().child("box").child("chips").child("line:3").index(3)) else { assert false; return }
+    assert long.x + long.w <= box.x + box.w
+}
+
+test "a list that is loading says so, and a free one doesn't say that nothing matches" {
+    let s = App { loading: true, picks: sang.Picks { text: "zz", popup: sang.Popup { open: true } } }
+    let w = start(mut s)
+    assert w.rect_of(panel().child("none")) is .Some
+    s.one = true
+    frame(mut s, mut w)
+    assert w.rect_of(panel().child("none")) is .Some
+    s.loading = false
+    frame(mut s, mut w)
+    assert w.rect_of(panel().child("none")) is .Some
+    s.free = true
+    frame(mut s, mut w)
+    assert w.rect_of(panel()) is .None
+}
