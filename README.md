@@ -78,6 +78,8 @@ as in `ui`: a component draws the value it is given and sends a message.
 |---|---|
 | `bar` | `bar_chart`, side by side or `stacked` |
 | `line` | `line_chart`, `area_chart`, and `sparkline` for a number or a table cell |
+| `pie` | `pie_chart` and `donut_chart`, of `Slice`s, with a list of the values and shares |
+| `scatter` | `scatter_chart`, of groups of `Points` |
 | `chart` | `Series`, `ChartProps`, `series_color` |
 | `scale` | `Scale`, the round numbers on an axis |
 
@@ -90,7 +92,8 @@ The pointer, or Tab and the arrow keys, choose a label, and a box shows its valu
 `s.point`, an `Option<u64>`. Give the same one to several charts to point at all of them together.
 
 The colours of neighbouring series stay apart for people with colour blindness, in light and dark themes. There are eight:
-later series are grey, so put them together as "Other". A value that isn't finite is missing.
+later series are grey, so put them together as "Other". In a scatter chart, where any two colours can meet, the points also
+differ in shape. A value that isn't finite is missing.
 
 ## Known gaps
 
