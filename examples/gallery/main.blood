@@ -1,12 +1,12 @@
-/// Every `sang` component in one window.
+/// Every component of `sang` and `sang_charts` in one window.
 ///   blood run gallery.main
 ///   blood run gallery.main -- --snap out.png --page 1 --dark --dialog
 namespace gallery
 
 const W: f32 = 1080.0
 const H: f32 = 780.0
-const PAGES: [str; 9] = ["Buttons", "Inputs", "Pickers", "Data", "Grid", "Lists", "Navigation", "Feedback", "Overlays"]
-const ICONS: [str; 9] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "square.grid.3x3", "list.bullet", "map", "bell", "square.on.square"]
+const PAGES: [str; 10] = ["Buttons", "Inputs", "Pickers", "Data", "Grid", "Charts", "Lists", "Navigation", "Feedback", "Overlays"]
+const ICONS: [str; 10] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "square.grid.3x3", "chart.bar", "list.bullet", "map", "bell", "square.on.square"]
 const ACCENTS: [u32; 4] = [0xc81e3au32, 0x1d5fd1u32, 0x0f766eu32, 0x7c3aedu32]
 const ACCENT_NAMES: [str; 4] = ["Blood", "Blue", "Teal", "Violet"]
 const ROLES: [str; 4] = ["Engineer", "Designer", "Product manager", "Other"]
@@ -306,6 +306,71 @@ fn grid(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
     }, |move a| .Grid(move a))
 }
 
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// `n` values that wander around, always the same for the same `salt`.
+fn walk(n: u64, salt: u64, start: f64, by: f64) -> Vec<f64> {
+    let x = start
+    let seed = salt * 7919 + 1
+    let out: Vec<f64> = []
+    for _ in 0..n {
+        seed = (seed * 1_103_515_245 + 12345) % 2_147_483_648
+        x += ((seed / 65_536 % 1000).to_f64() / 1000.0 - 0.47) * by
+        out.push(x)
+    }
+    move out
+}
+
+fn charts(t: sang.Theme, mut v: ui.View<Msg>) {
+    let w = v.width() - 248.0
+    v.row("tiles", ui.Box { gap: 16.0 }) { mut v =>
+        let names: [str; 3] = ["Visitors", "Orders", "Returns"]
+        let numbers: [str; 3] = ["48,210", "1,284", "37"]
+        let tones: [sang.Tone; 3] = [.Info, .Success, .Neutral]
+        for i in 0..3u64 {
+            sang.paper(mut v, t, names[i], .{ pad: 16.0 }) { mut v =>
+                v.row("row", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                        sang.text(mut v, t, "name", names[i], variant: .Caption, ink: .Muted)
+                        sang.text(mut v, t, "number", numbers[i], variant: .H3)
+                    }
+                    sang_charts.sparkline(mut v, t, "trend", "${names[i]} over 30 days", walk(30, i + 2, 50.0, 9.0), ui.Size { w: std.num.clamp<f32>(w / 3.0 - 150.0, 40.0, 140.0), h: 36.0 }, tones[i])
+                }
+            }
+        }
+    }
+    let half = (w - 16.0) * 0.5
+    let regions: Vec<sang_charts.Series> = [
+        sang_charts.Series { name: "Online", values: [42.0, 51.0, 48.0, 63.0] }
+        sang_charts.Series { name: "Stores", values: [38.0, 35.0, 41.0, 39.0] }
+        sang_charts.Series { name: "Partners", values: [12.0, 18.0, 24.0, 31.0] }
+    ]
+    let profit: Vec<sang_charts.Series> = [sang_charts.Series { name: "Profit", values: [-8.0, -3.0, 4.0, 11.0, 9.0, 17.0] }]
+    v.row("bars", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "sales", "Sales by channel", "Thousands of dollars", .{ w: .Fixed { pt: half } }) { mut v =>
+            sang_charts.bar_chart(mut v, t, "chart", "Sales by channel", ["Q1", "Q2", "Q3", "Q4"], regions, ui.Size { w: half - 40.0, h: 220.0 })
+        }
+        sang.card(mut v, t, "profit", "Profit", "Thousands of dollars", .{ w: .Fixed { pt: half } }) { mut v =>
+            sang_charts.bar_chart(mut v, t, "chart", "Profit", MONTHS[0..6], profit, ui.Size { w: half - 40.0, h: 220.0 }, values: true)
+        }
+    }
+    let gap = walk(12, 9, 9000.0, 3000.0)
+    gap[4] = std.f64.NAN
+    let visits: Vec<sang_charts.Series> = [
+        sang_charts.Series { name: "2024", values: move gap }
+        sang_charts.Series { name: "2025", values: walk(12, 5, 12_000.0, 4000.0) }
+        sang_charts.Series { name: "2026", values: walk(12, 7, 16_000.0, 5000.0) }
+    ]
+    sang.card(mut v, t, "visits", "Visitors per month", "May 2024 is missing", .{}) { mut v =>
+        sang_charts.line_chart(mut v, t, "chart", "Visitors per month", MONTHS, visits, ui.Size { w: w - 40.0, h: 240.0 })
+    }
+    let days: Vec<str> = ["${std.time.add_days(TODAY, i.to_i64() - 4999)}" for i in 0..5000u64]
+    let price: Vec<sang_charts.Series> = [sang_charts.Series { name: "Price", values: walk(5000, 3, 100.0, 4.0) }]
+    sang.card(mut v, t, "price", "Price", "5,000 days", .{}) { mut v =>
+        sang_charts.line_chart(mut v, t, "chart", "Price", days, price, ui.Size { w: w - 40.0, h: 200.0 }, prefix: "$")
+    }
+}
+
 const FILES: [sang.TreeItem; 9] = [
     sang.TreeItem { label: "sang-ui", icon: "folder" }
     sang.TreeItem { label: "pkg", icon: "folder", depth: 1 }
@@ -444,9 +509,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         2 => pickers(s, t, mut v)
                         3 => data(s, t, mut v)
                         4 => grid(s, t, mut v)
-                        5 => lists(s, t, mut v)
-                        6 => navigation(s, t, mut v)
-                        7 => feedback(s, t, mut v)
+                        5 => charts(t, mut v)
+                        6 => lists(s, t, mut v)
+                        7 => navigation(s, t, mut v)
+                        8 => feedback(s, t, mut v)
                         _ => overlays(s, t, mut v)
                     }
                 }
@@ -551,7 +617,7 @@ fn snap(s: State, path: str, hover: bool, w: f32, h: f32) -> u8 needs { ui.Windo
         let kind = scene.step_host_with(s, mut sh, draw)
         let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame())
         if hover {
-            let tips = ui.key("root").child("app").child("main").child("page:8").child("tips")
+            let tips = ui.key("root").child("app").child("main").child("page:9").child("tips")
             if scene.rect_of(tips.child("row").child("share")) is .Some(r) {
                 scene.input_with(mut s.clone(), .Move { x: r.x + 10.0, y: r.y + 10.0 }, draw, on)
             }

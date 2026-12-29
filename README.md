@@ -10,6 +10,7 @@ early experimental stage.
 | ![Pickers](docs/pickers.png) | ![Overlays, dark](docs/overlays-dark.png) |
 | ![Data, dark with a teal accent](docs/data-dark.png) | ![Feedback, dark](docs/feedback-dark.png) |
 | ![A grid of 10,000 rows](docs/grid.png) | ![The same grid filtered and sorted, dark](docs/grid-dark.png) |
+| ![Charts](docs/charts.png) | ![Charts, dark](docs/charts-dark.png) |
 
 `ui.kit`, the official set of controls, has two fixed themes. `sang` adds:
 
@@ -69,6 +70,25 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `tree` | `tree`, `check_tree`, with `tree_check` and `tree_flip` for the checkboxes |
 | `feedback` | `alert`, `dialog`, `dialog_actions`, `snackbar`, `linear_progress`, `circular_progress`, `skeleton` |
 
+### Charts
+
+`sang_charts` is a package of its own, so that apps without charts need only `sang`.
+
+| File | Contents |
+|---|---|
+| `bar` | `bar_chart` |
+| `line` | `line_chart`, and `sparkline` for a number or a table cell |
+| `chart` | `Series`, `ChartProps`, `series_color` |
+| `scale` | `Scale`, the round numbers on an axis |
+
+```blood
+let sales = [sang_charts.Series { name: "Online", values: [42.0, 51.0, 48.0] }, sang_charts.Series { name: "Stores", values: [38.0, 35.0, 41.0] }]
+sang_charts.bar_chart(mut v, t, "sales", "Sales by channel", ["Q1", "Q2", "Q3"], sales, ui.Size { w: 480.0, h: 240.0 }, prefix: "$")
+```
+
+The colours of neighbouring series stay apart for people with colour blindness, in light and dark themes. There are eight:
+later series are grey, so put them together as "Other". A value that isn't finite is missing.
+
 ## Known gaps
 
 - Icon names are SF Symbols, which only macOS has. Other systems need a mapping.
@@ -90,5 +110,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 - `table` and `data_table` draw every row and hold only text. Use `data_grid` for long data.
 - `data_grid` needs its size: `ui` doesn't tell it how much room there is, so work it out from `v.width()` and `v.height()`. Its columns always share that width: there is no scrolling
   sideways yet. All rows have the same height, cells can't be edited in place, and the selection goes by row number.
+- Charts need their size, as `data_grid` does. They show no value for the point under the pointer yet, and screen readers get
+  the range of each series, not every value. They expect to stand on `paper`, such as in a `card`.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.
