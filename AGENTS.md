@@ -1,5 +1,5 @@
-This is a Blood workspace: `pkg/sang` is the library, `pkg/sang_charts` has the charts, `examples/gallery` shows every
-component.
+This is a Blood workspace: `pkg/sang` is the library, `pkg/sang_charts` has the charts, `pkg/sang_query`
+fetches data in the background (without `ui`), `examples/gallery` shows every component.
 Run `blood guide ui` and `blood guide language` for the API and syntax.
 Run `blood check` and `blood test` after edits. After a visual change, build the gallery and look at `--snap` PNGs in
 both themes (`--dark`).

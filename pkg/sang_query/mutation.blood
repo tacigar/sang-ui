@@ -1,0 +1,52 @@
+/// Changes that are sent in the background.
+namespace sang_query
+
+/// One kind of change, such as saving a form: `I` is what to send and `V` the answer. Its link carries `I` as the key.
+/// Changes aren't retried, as the first try may have worked.
+pub struct Mutation<I, V, E> {
+    pub running: bool = false,
+    /// What the last change sent, for undoing it or trying again.
+    pub input: Option<I> = .None,
+    /// Why the last change failed.
+    pub error: Option<E> = .None,
+    /// The answer to the last change.
+    pub data: Option<V> = .None,
+}
+
+/// How a mutation stands after `collect`.
+@derive(Copy, Eq, Show)
+pub enum Progress {
+    Idle
+    /// Call `collect` again after `POLL`.
+    Running
+    /// It has just worked. Now `put` the answer or `invalidate` the keys it changed.
+    Saved
+    /// It has just failed: see `error`.
+    Failed
+}
+
+/// Sends `input`, unless a change is running. When this gives `true`, send yourself a message after `POLL` and call
+/// `collect` then.
+pub fn Mutation.send<I: std.Clone + std.Portable, V: std.Portable, E: std.Portable>(mut m: Mutation<I, V, E>, link: Link<I, V, E>, input: I) -> bool {
+    if m.running { return false }
+    m.running = true
+    m.error = .None
+    m.data = .None
+    m.input = .Some(input.clone())
+    let _ = link.jobs.try_send(input.clone())
+    true
+}
+
+/// Takes in the answer if it has arrived. `Saved` and `Failed` come once for each change.
+pub fn Mutation.collect<I: std.Portable, V: std.Portable, E: std.Portable>(mut m: Mutation<I, V, E>, link: Link<I, V, E>) -> Progress {
+    if !m.running { return .Idle }
+    if link.done.try_recv() is .Ok(d) {
+        let Done { result, .. } = move d
+        m.running = false
+        return match move result {
+            .Ok(v) => { m.data = .Some(move v); .Saved }
+            .Err(e) => { m.error = .Some(move e); .Failed }
+        }
+    }
+    .Running
+}

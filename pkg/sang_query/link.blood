@@ -1,0 +1,44 @@
+/// The way between the window and the workers that fetch for it.
+namespace sang_query
+
+/// How long to wait before asking `collect` again.
+pub const POLL: std.time.Duration = std.time.millis(16)
+
+/// One finished fetch.
+pub struct Done<K, V, E> {
+    pub key: K,
+    pub result: std.Result<V, E>,
+}
+
+/// Carries keys to the workers and results back. Make one for each `Queries` or `Mutation`, outside the state of the
+/// app, and `release` it at the end.
+pub struct Link<K, V, E> {
+    jobs: std.sync.Channel<K>,
+    done: std.sync.Channel<Done<K, V, E>>,
+}
+
+pub fn Link.new<K: std.Portable, V: std.Portable, E: std.Portable>() -> Link<K, V, E> {
+    Link<K, V, E> { jobs: std.sync.Channel.new<K>(0), done: std.sync.Channel.new<Done<K, V, E>>(0) }
+}
+
+pub fn Link.release<K: std.Portable, V: std.Portable, E: std.Portable>(move l: Link<K, V, E>) {
+    let Link { jobs, done } = move l
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+}
+
+/// Fetches one key after another until the link closes. Fork it next to the window, once for each fetch that may run at
+/// the same time. Cancel those tasks after `close`, or leaving waits for the fetches that are going.
+pub fn Link.work<K: std.Portable, V: std.Portable, E: std.Portable>(l: Link<K, V, E>, fetch: |K| -> std.Result<V, E>) {
+    loop {
+        let key = try { l.jobs.recv()? } catch { _ => return }
+        let result = fetch(key)
+        let _ = l.done.try_send(Done<K, V, E> { key: move key, result: move result })
+    }
+}
+
+/// Drops the fetches that nobody has begun, and lets the workers go.
+pub fn Link.close<K: std.Portable, V: std.Portable, E: std.Portable>(l: Link<K, V, E>) {
+    std.sync.Channel.close(l.jobs)
+    while l.jobs.try_recv() is .Ok(_) {}
+}

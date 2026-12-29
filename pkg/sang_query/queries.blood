@@ -1,0 +1,193 @@
+/// Fetched data, kept by key.
+namespace sang_query
+
+/// What there is to show for a key.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Nobody asked for it yet.
+    Idle
+    /// The first fetch is on its way.
+    Loading
+    /// There is data. It may be old: see `Entry.fetching` and `Entry.error`.
+    Ready
+    /// There is only an error.
+    Failed
+}
+
+/// What is known about one key.
+pub struct Entry<K, V, E> {
+    pub key: K,
+    /// The last data that arrived. It stays through later fetches and errors.
+    pub data: Option<V> = .None,
+    /// Why the last fetch failed, after all retries.
+    pub error: Option<E> = .None,
+    /// A fetch is on its way, or waits for its next try.
+    pub fetching: bool = false,
+    /// How many tries of the current fetch have failed.
+    pub failures: u64 = 0,
+    priv fresh_until: u64 = 0,
+    priv retry_at: Option<u64> = .None,
+    /// The data changed after the current fetch began.
+    priv outdated: bool = false,
+}
+
+/// The entries of one kind of data. Keep it in the state of the app, and only touch it in `on`.
+pub struct Queries<K, V, E> {
+    priv fresh_ns: u64 = 0,
+    priv retries: u64 = 3,
+    priv retry_ns: u64 = 1_000_000_000,
+    priv entries: Vec<Entry<K, V, E>> = [],
+    priv polling: bool = false,
+}
+
+pub struct QueryProps {
+    /// How long data counts as fresh. `want` doesn't fetch fresh data.
+    pub fresh: std.time.Duration = std.time.nanos(0),
+    /// How many times to try again before a fetch counts as failed.
+    pub retries: u64 = 3,
+    /// The wait before the first retry. It doubles each time, up to 30 seconds.
+    pub retry_after: std.time.Duration = std.time.nanos(1_000_000_000),
+}
+
+pub fn Queries.new<K, V, E>(p: QueryProps = QueryProps {}) -> Queries<K, V, E> {
+    Queries<K, V, E> { fresh_ns: span_ns(p.fresh), retries: p.retries, retry_ns: span_ns(p.retry_after) }
+}
+
+priv fn span_ns(d: std.time.Duration) -> u64 { if d.ns > 0 { d.ns.to_u64() } else { 0 } }
+
+priv const LONGEST_WAIT: u64 = 30_000_000_000
+
+priv fn index_of<K: std.Eq, V, E>(q: Queries<K, V, E>, key: K) -> Option<u64> {
+    let i: u64 = 0
+    while i < q.entries.len() {
+        if q.entries[i].key == key { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn index_or_new<K: std.Eq + std.Clone, V, E>(mut q: Queries<K, V, E>, key: K) -> u64 {
+    if index_of(q, key) is .Some(i) { return i }
+    q.entries.push(Entry<K, V, E> { key: key.clone() })
+    q.entries.len() - 1
+}
+
+/// What is known about `key`, if anybody asked for it.
+pub fn Queries.get<K: std.Eq, V, E>(q: Queries<K, V, E>, key: K) -> Option<view Entry<K, V, E>> from { q } {
+    match index_of(q, key) {
+        .Some(i) => .Some(q.entries[i])
+        .None => .None
+    }
+}
+
+pub fn Queries.status<K: std.Eq, V, E>(q: Queries<K, V, E>, key: K) -> Status {
+    match index_of(q, key) {
+        .Some(i) => if q.entries[i].data is .Some(_) { .Ready } else if q.entries[i].fetching { .Loading } else if q.entries[i].error is .Some(_) { .Failed } else { .Idle }
+        .None => .Idle
+    }
+}
+
+/// Fetches `key`, unless its data is fresh or on its way. When this gives `true`, send yourself a message after `POLL`
+/// and call `collect` then.
+pub fn Queries.want<K: std.Eq + std.Clone + std.Portable, V: std.Portable, E: std.Portable>(mut q: Queries<K, V, E>, link: Link<K, V, E>, key: K, now_ns: u64) -> bool {
+    let i = index_or_new(mut q, key)
+    if q.entries[i].fetching || now_ns < q.entries[i].fresh_until { return false }
+    q.entries[i].fetching = true
+    q.entries[i].failures = 0
+    let _ = link.jobs.try_send(key.clone())
+    let start = !q.polling
+    q.polling = true
+    start
+}
+
+/// Marks `key` as old, so that the next `want` fetches it. A fetch that is on its way starts over.
+pub fn Queries.invalidate<K: std.Eq, V, E>(mut q: Queries<K, V, E>, key: K) {
+    if index_of(q, key) is .Some(i) { age(mut q.entries[i]) }
+}
+
+/// Marks every key as old.
+pub fn Queries.invalidate_all<K, V, E>(mut q: Queries<K, V, E>) {
+    let i: u64 = 0
+    while i < q.entries.len() {
+        age(mut q.entries[i])
+        i += 1
+    }
+}
+
+priv fn age<K, V, E>(mut e: Entry<K, V, E>) {
+    e.fresh_until = 0
+    // While it waits for a retry, nothing is on its way.
+    e.outdated = e.fetching && e.retry_at is .None
+}
+
+/// Sets the data of `key` without a fetch, such as from the answer to a mutation.
+pub fn Queries.put<K: std.Eq + std.Clone, V, E>(mut q: Queries<K, V, E>, key: K, move data: V, now_ns: u64) {
+    let i = index_or_new(mut q, key)
+    age(mut q.entries[i])
+    keep(mut q.entries[i], move data, now_ns.saturating_add(q.fresh_ns))
+}
+
+priv fn keep<K, V, E>(mut e: Entry<K, V, E>, move data: V, fresh_until: u64) {
+    e.data = .Some(move data)
+    e.error = .None
+    e.fresh_until = fresh_until
+}
+
+/// Takes in the results that have arrived, and starts retries that are due. While this gives `true`, call it again
+/// after `POLL`.
+pub fn Queries.collect<K: std.Eq + std.Clone + std.Portable, V: std.Portable, E: std.Portable>(mut q: Queries<K, V, E>, link: Link<K, V, E>, now_ns: u64) -> bool {
+    while link.done.try_recv() is .Ok(d) {
+        let Done { key, result } = move d
+        if index_of(q, key) is .Some(i) { arrive(mut q, link, i, move result, now_ns) }
+    }
+    q.polling = false
+    let i: u64 = 0
+    while i < q.entries.len() {
+        if q.entries[i].retry_at is .Some(at) && at <= now_ns {
+            q.entries[i].retry_at = .None
+            let _ = link.jobs.try_send(q.entries[i].key.clone())
+        }
+        if q.entries[i].fetching { q.polling = true }
+        i += 1
+    }
+    q.polling
+}
+
+priv fn arrive<K: std.Clone + std.Portable, V: std.Portable, E: std.Portable>(mut q: Queries<K, V, E>, link: Link<K, V, E>, i: u64, move result: std.Result<V, E>, now_ns: u64) {
+    if q.entries[i].outdated {
+        // The answer may be from before the change. It only fills a gap until the next one.
+        q.entries[i].outdated = false
+        q.entries[i].failures = 0
+        if q.entries[i].data is .None && move result is .Ok(v) { q.entries[i].data = .Some(move v) }
+        let _ = link.jobs.try_send(q.entries[i].key.clone())
+        return
+    }
+    match move result {
+        .Ok(v) => {
+            q.entries[i].fetching = false
+            q.entries[i].failures = 0
+            keep(mut q.entries[i], move v, now_ns.saturating_add(q.fresh_ns))
+        }
+        .Err(e) => {
+            q.entries[i].failures += 1
+            let failures = q.entries[i].failures
+            if failures <= q.retries {
+                q.entries[i].retry_at = .Some(now_ns.saturating_add(retry_wait(q.retry_ns, failures)))
+            } else {
+                q.entries[i].fetching = false
+                q.entries[i].error = .Some(move e)
+            }
+        }
+    }
+}
+
+/// The wait after `failures` failed tries.
+fn retry_wait(first: u64, failures: u64) -> u64 {
+    let wait = first
+    let i: u64 = 1
+    while i < failures && wait < LONGEST_WAIT {
+        wait = wait * 2
+        i += 1
+    }
+    std.num.min<u64>(wait, LONGEST_WAIT)
+}

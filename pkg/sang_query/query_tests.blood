@@ -1,0 +1,254 @@
+namespace sang_query
+
+priv const MS: u64 = 1_000_000
+
+/// Answers the next job without a worker. Gives the key that was asked for.
+priv fn answer(link: Link<u64, str, str>, move result: std.Result<str, str>) -> u64 {
+    match link.jobs.try_recv() {
+        .Ok(key) => {
+            let _ = link.done.try_send(Done<u64, str, str> { key, result: move result })
+            key
+        }
+        .Err(_) => 999
+    }
+}
+
+priv fn idle(link: Link<u64, str, str>) -> bool { link.jobs.try_recv() is .Err(_) }
+
+priv fn data_of(q: Queries<u64, str, str>, key: u64) -> str {
+    if q.get(key) is .Some(e) { if e.data is .Some(d) { return d.clone() } }
+    "none"
+}
+
+priv fn fetching(q: Queries<u64, str, str>, key: u64) -> bool {
+    if q.get(key) is .Some(e) { e.fetching } else { false }
+}
+
+test "a key goes from idle to loading to ready, and is fetched once" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> { fresh_ns: 100 }
+    assert q.status(7) == .Idle
+    assert q.want(link, 7, 0)
+    assert !q.want(link, 7, 1)
+    assert q.status(7) == .Loading
+    assert q.collect(link, 2)
+    assert answer(link, .Ok("seven")) == 7
+    assert idle(link)
+    assert !q.collect(link, 10)
+    assert q.status(7) == .Ready
+    assert data_of(q, 7) == "seven"
+}
+
+test "only the first of several fetches starts the polling" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> {}
+    assert q.want(link, 1, 0)
+    assert !q.want(link, 2, 0)
+    assert answer(link, .Ok("one")) == 1
+    assert q.collect(link, 1)
+    assert answer(link, .Ok("two")) == 2
+    assert !q.collect(link, 2)
+    assert data_of(q, 1) == "one" && data_of(q, 2) == "two"
+    assert q.want(link, 3, 3)
+}
+
+test "old data stays in view while it is fetched again" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> { fresh_ns: 100 }
+    let _ = q.want(link, 1, 0)
+    let _ = answer(link, .Ok("old"))
+    let _ = q.collect(link, 10)
+    assert !q.want(link, 1, 109)
+    assert idle(link)
+    assert q.want(link, 1, 110)
+    assert q.status(1) == .Ready && fetching(q, 1) && data_of(q, 1) == "old"
+    let _ = answer(link, .Ok("new"))
+    assert !q.collect(link, 120)
+    assert data_of(q, 1) == "new"
+}
+
+test "a failed fetch is tried again after longer and longer waits" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> { retries: 2, retry_ns: 100 }
+    let _ = q.want(link, 1, 0)
+    let _ = answer(link, .Err("offline"))
+    assert q.collect(link, 0)
+    assert q.collect(link, 99) && idle(link)
+    assert q.collect(link, 100)
+    assert answer(link, .Err("offline")) == 1
+    assert q.collect(link, 100)
+    assert q.collect(link, 299) && idle(link)
+    assert q.status(1) == .Loading
+    assert q.collect(link, 300)
+    assert answer(link, .Err("still offline")) == 1
+    assert !q.collect(link, 301)
+    assert q.status(1) == .Failed
+    if q.get(1) is .Some(e) { assert e.failures == 3 && e.error is .Some(x) && x == "still offline" }
+    assert q.want(link, 1, 302)
+    assert answer(link, .Ok("back")) == 1
+    assert !q.collect(link, 303)
+    if q.get(1) is .Some(e) { assert e.failures == 0 && e.error is .None }
+    assert retry_wait(1_000 * MS, 4) == 8_000 * MS
+    assert retry_wait(1_000 * MS, 90) == 30_000 * MS
+}
+
+test "an error keeps the data that was there" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> { retries: 0 }
+    q.put(1, "kept", 0)
+    let _ = q.want(link, 1, 1)
+    let _ = answer(link, .Err("offline"))
+    assert !q.collect(link, 2)
+    assert q.status(1) == .Ready && data_of(q, 1) == "kept"
+    if q.get(1) is .Some(e) { assert e.error is .Some(_) }
+}
+
+test "invalidated data is fetched again" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> { fresh_ns: 1000 }
+    q.put(1, "one", 0)
+    q.put(2, "two", 0)
+    assert !q.want(link, 1, 5)
+    q.invalidate(1)
+    assert q.want(link, 1, 5) && !q.want(link, 2, 5)
+    let _ = answer(link, .Ok("one again"))
+    assert !q.collect(link, 6)
+    q.invalidate_all()
+    assert q.want(link, 1, 7) && !q.want(link, 2, 7)
+    assert fetching(q, 2)
+}
+
+test "an answer from before a change doesn't replace the new data" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> { fresh_ns: 1000 }
+    let _ = q.want(link, 1, 0)
+    q.put(1, "changed", 1)
+    let _ = answer(link, .Ok("before the change"))
+    assert q.collect(link, 2)
+    assert data_of(q, 1) == "changed"
+    assert answer(link, .Ok("changed on the server")) == 1
+    assert !q.collect(link, 3)
+    assert data_of(q, 1) == "changed on the server"
+}
+
+test "a first answer shows even if it was invalidated on its way" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries<u64, str, str> {}
+    let _ = q.want(link, 1, 0)
+    q.invalidate(1)
+    let _ = answer(link, .Ok("first"))
+    assert q.collect(link, 1)
+    assert data_of(q, 1) == "first" && fetching(q, 1)
+    assert answer(link, .Ok("second")) == 1
+    assert !q.collect(link, 2)
+    assert data_of(q, 1) == "second"
+}
+
+test "a change during the wait for a retry doesn't cost another fetch" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries.new<u64, str, str>(retry_after: std.time.nanos(100))
+    let _ = q.want(link, 1, 0)
+    let _ = answer(link, .Err("offline"))
+    let _ = q.collect(link, 0)
+    q.invalidate(1)
+    assert q.collect(link, 100)
+    assert answer(link, .Ok("one")) == 1
+    assert !q.collect(link, 101)
+    assert data_of(q, 1) == "one" && idle(link)
+}
+
+test "a mutation runs one change at a time and reports each once" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let m = Mutation<u64, str, str> {}
+    assert m.collect(link) == .Idle
+    assert m.send(link, 5)
+    assert !m.send(link, 6)
+    assert m.collect(link) == .Running
+    assert answer(link, .Ok("saved")) == 5
+    assert idle(link)
+    assert m.collect(link) == .Saved
+    assert m.data is .Some(d) && d == "saved"
+    assert m.collect(link) == .Idle
+    assert m.send(link, 6)
+    let _ = answer(link, .Err("refused"))
+    assert m.collect(link) == .Failed
+    assert m.error is .Some(x) && x == "refused"
+    assert m.input is .Some(i) && i == 6
+}
+
+test "workers fetch at the same time, away from this thread" {
+    let link = Link.new<u64, u64, str>()
+    let began = std.sync.Atomic.new<u64>(0)
+    let q = Queries.new<u64, u64, str>(retries: 0)
+    provide { std.sys.Clock = std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let a = fork { link.work({ key => meet(began, key) }) }
+            let b = fork { link.work({ key => meet(began, key) }) }
+            let _ = q.want(link, 1, 0)
+            let _ = q.want(link, 2, 0)
+            let turns: u64 = 0
+            while q.collect(link, 0) && turns < 4000 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                turns += 1
+            }
+            link.close()
+            a.join_ok()
+            b.join_ok()
+        }
+    }
+    link.release()
+    assert q.get(1) is .Some(a) && a.data is .Some(x) && x == 10
+    assert q.get(2) is .Some(b) && b.data is .Some(y) && y == 20
+}
+
+/// Waits for another fetch to begin, so fetches that run one at a time fail.
+priv fn meet(began: std.sync.Atomic<u64>, key: u64) -> std.Result<u64, str> needs { std.sys.Clock } {
+    let _ = began.fetch_add(1, .AcqRel)
+    let tries: u64 = 0
+    while began.load(.Acquire) < 2 && tries < 2000 {
+        std.sys.Clock.sleep(std.time.millis(1))
+        tries += 1
+    }
+    if began.load(.Acquire) < 2 { .Err("alone") } else { .Ok(key * 10) }
+}
+
+test "leaving cancels the fetch that is going and drops the rest" {
+    let link = Link.new<u64, u64, str>()
+    let began = std.sync.Atomic.new<u64>(0)
+    let took: u64 = 0
+    provide { std.sys.Clock = std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let start = std.sys.Clock.now()
+        scope {
+            let a = fork { link.work({ key => nap(began, key) }) }
+            let q = Queries.new<u64, u64, str>()
+            for k in 0..3u64 { let _ = q.want(link, k, 0) }
+            let turns: u64 = 0
+            while began.load(.Acquire) == 0 && turns < 2000 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                turns += 1
+            }
+            link.close()
+            std.tasks.Task.cancel(move a)
+        }
+        took = std.sys.Clock.now() - start
+    }
+    link.release()
+    assert began.load(.Acquire) == 1
+    assert took < 3_000 * MS
+}
+
+priv fn nap(began: std.sync.Atomic<u64>, key: u64) -> std.Result<u64, str> needs { std.tasks.Tasks } {
+    let _ = began.fetch_add(1, .AcqRel)
+    let _ = try { std.tasks.sleep(std.time.seconds(5))? } catch { _ => () }
+    .Ok(key)
+}
