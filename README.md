@@ -98,7 +98,7 @@ differ in shape. A value that isn't finite is missing.
 ### Queries
 
 `sang_query` fetches data in the background and keeps it by key, in the spirit of TanStack Query. It needs neither `sang`
-nor `ui`, and no permissions: your app does the fetching.
+nor `ui`: your app does the fetching. The only permission it asks for is `caps: [.Scheduler]` on its `Dep`.
 
 ```blood
 @derive(Eq)

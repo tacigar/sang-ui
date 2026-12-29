@@ -1,6 +1,7 @@
 /// `sang_query`: fetches data in the background and keeps it by key.
 Package {
     name: "sang_query"
-    caps: []
-    test_caps: [.Clock, .Scheduler]
+    // `Link.work_many` waits for more keys to arrive.
+    caps: [.Scheduler]
+    test_caps: [.Clock]
 }
