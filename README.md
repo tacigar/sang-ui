@@ -9,6 +9,7 @@ early experimental stage.
 | ![Buttons](docs/buttons.png) | ![Inputs](docs/inputs.png) |
 | ![Pickers](docs/pickers.png) | ![Overlays, dark](docs/overlays-dark.png) |
 | ![Data, dark with a teal accent](docs/data-dark.png) | ![Feedback, dark](docs/feedback-dark.png) |
+| ![A grid of 10,000 rows](docs/grid.png) | ![The same grid filtered and sorted, dark](docs/grid-dark.png) |
 
 `ui.kit`, the official set of controls, has two fixed themes. `sang` adds:
 
@@ -63,6 +64,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
 | `data` | `chip`, `chip_action`, `badge`, `avatar`, `table`, `data_table` |
+| `grid` | `data_grid`, with its state `Grid`: many rows, search, filters, and columns to sort, resize, move and hide |
 | `list` | `list` |
 | `tree` | `tree`, `check_tree`, with `tree_check` and `tree_flip` for the checkboxes |
 | `feedback` | `alert`, `dialog`, `dialog_actions`, `snackbar`, `linear_progress`, `circular_progress`, `skeleton` |
@@ -85,6 +87,8 @@ as in `ui`: a component draws the value it is given and sends a message.
 - Calendars and clocks are labelled in English, and dates are shown as ISO dates.
 - `ui` has no tree role, so screen readers hear a `tree` as buttons that are open or closed, without their level.
 - `tree` draws every open entry. Entries can't be dragged or renamed.
-- `table` and `data_table` draw every row and hold only text. Use pages for long data.
+- `table` and `data_table` draw every row and hold only text. Use `data_grid` for long data.
+- `data_grid` has a fixed size, which your app sets on its `Grid`. Its columns always share that width: there is no scrolling
+  sideways yet. All rows have the same height, cells can't be edited in place, and the selection goes by row number.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.
