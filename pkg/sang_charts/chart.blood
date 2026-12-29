@@ -1,0 +1,159 @@
+/// What all charts share: series, their colours, the legend, and the frame with its axes.
+namespace sang_charts
+
+/// One set of values, a value for each label of the chart. A value that isn't finite, such as `std.f64.NAN`, is missing.
+pub struct Series {
+    pub name: str
+    pub values: Vec<f64>
+    /// Which of the eight colours it has. By default, its place among the series. Set it where series come and go, so that
+    /// those that stay keep their colours.
+    pub color: Option<u64> = .None
+}
+
+pub struct ChartProps {
+    /// Around the numbers on the axis and at the bars, such as `$` or `%`.
+    pub prefix: str = ""
+    pub suffix: str = ""
+    /// Make the axis of a line chart start at zero. That of a bar chart always holds zero.
+    pub zero: bool = false
+    /// Write the value at the end of each bar that has room for it.
+    pub values: bool = false
+}
+
+// Neighbours stay apart for people with any common kind of colour blindness, and each has a contrast of at least 3:1 with
+// `paper`. Both sets passed a checker in this order: check again after a change.
+const LIGHT: [u32; 8] = [0x257de0, 0xe06018, 0x009a80, 0xbd8300, 0xe0609a, 0x0a7d1c, 0x6a4ce2, 0xdc3f40]
+const DARK: [u32; 8] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b, 0x0aac23, 0x9887ef, 0xeb6263]
+
+/// The colour of a series. There are eight: later ones are all grey, because more can't be told apart. Put them together
+/// in one series such as "Other".
+pub fn series_color(t: sang.Theme, i: u64) -> ui.Color {
+    if i >= 8 { return t.palette.muted }
+    ui.Color.from_rgb(if t.is_dark() { DARK[i] } else { LIGHT[i] }, 1.0)
+}
+
+fn color_of(t: sang.Theme, series: [Series], i: u64) -> ui.Color { series_color(t, series[i].color ?? i) }
+
+/// The smallest and largest value that isn't missing.
+fn span(series: [Series], zero: bool) -> (f64, f64) {
+    let (lo, hi, any): (f64, f64, bool) = (0.0, 0.0, false)
+    for s in series {
+        for x in s.values {
+            if !std.f64.is_finite(x) { continue }
+            lo = if any { std.num.min<f64>(lo, x) } else { x }
+            hi = if any { std.num.max<f64>(hi, x) } else { x }
+            any = true
+        }
+    }
+    if zero { (std.num.min<f64>(lo, 0.0), std.num.max<f64>(hi, 0.0)) } else { (lo, hi) }
+}
+
+/// What a screen reader says about a chart.
+fn summary(label: str, series: [Series], p: ChartProps) -> str {
+    let out = label.clone()
+    for s in series {
+        let (lo, hi, n): (f64, f64, u64) = (0.0, 0.0, 0)
+        for x in s.values {
+            if !std.f64.is_finite(x) { continue }
+            lo = if n > 0 { std.num.min<f64>(lo, x) } else { x }
+            hi = if n > 0 { std.num.max<f64>(hi, x) } else { x }
+            n += 1
+        }
+        out = if n == 0 { "${out}. ${s.name}: no data" } else {
+            "${out}. ${s.name}: ${n} values from ${p.prefix}${value_text(lo)}${p.suffix} to ${p.prefix}${value_text(hi)}${p.suffix}"
+        }
+    }
+    out
+}
+
+const LEGEND_LINE: f32 = 22.0
+const AXIS_PT: f32 = 11.5
+/// About how far apart the lines across are.
+const LINE_GAP: f32 = 40.0
+
+/// The names of the series beside their colours, on as many lines as they need. Returns its height. One series needs none:
+/// the title says what it is.
+fn legend<Msg>(mut v: ui.View<Msg>, t: sang.Theme, series: [Series], room: f32) -> f32 {
+    if series.len() < 2 { return 0.0 }
+    let font = sang.theme_font(t, 12.5, ui.FACE_REGULAR, .Left)
+    let line = 12.5 * t.font_scale * 1.3
+    let spots: Vec<(f32, f32, f32)> = []
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    for s in series {
+        let w = v.measure_text(s.name, font) + 1.0
+        if x > 0.0 && x + 16.0 + w > room { x = 0.0; y += LEGEND_LINE }
+        spots.push((x, y, w))
+        x += w + 34.0
+    }
+    let h = y + LEGEND_LINE + 8.0
+    v.stack("legend", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        v.decorative()
+        for i in 0..series.len() {
+            let (x, y, w) = spots[i]
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + (LEGEND_LINE - 10.0) * 0.5, 10.0, 10.0), fill: color_of(t, series, i), radius: 3.0 })
+            let _ = v.paint_text(series[i].name, ui.PaintText { at: ui.Rect.new(x + 16.0, y + (LEGEND_LINE - line) * 0.5, w, line), font, color: t.palette.text })
+        }
+    }
+    h
+}
+
+/// Where the values are drawn, inside the axes.
+@derive(Copy)
+struct Plot { x: f32, y: f32, w: f32, h: f32, scale: Scale }
+
+fn Plot.py(p: Plot, value: f64) -> f32 { p.y + p.h * (1.0 - p.scale.at(value)).to_f32() }
+
+/// Draws the lines across, their numbers and the labels below, on the open stack. `size` is that of the stack. The labels
+/// stand under the middle of equal bands, or with `points` from the left end to the right one.
+fn axes<Msg>(mut v: ui.View<Msg>, t: sang.Theme, labels: [str], scale: Scale, size: ui.Size, points: bool, p: ChartProps) -> Plot {
+    let font = sang.theme_font(t, AXIS_PT, ui.FACE_REGULAR, .Left)
+    let line = AXIS_PT * t.font_scale * 1.3
+    let ticks = scale.ticks()
+    let names: Vec<str> = ["${p.prefix}${scale.show(x)}${p.suffix}" for x in ticks]
+    let side: f32 = 0.0
+    for n in names { side = std.num.max<f32>(side, v.measure_text(n, font)) }
+    let below = if labels.len() > 0 { line + 8.0 } else { line * 0.5 }
+    let left = std.f32.ceil(side) + 10.0
+    // Half a number stands above the highest line. Points at the right end need room for their dot.
+    let right: f32 = if points { 8.0 } else { 0.0 }
+    let plot = Plot {
+        x: left, y: line * 0.5, w: std.num.max<f32>(size.w - left - right, 1.0)
+        h: std.num.max<f32>(size.h - line * 0.5 - below, 1.0), scale
+    }
+    for i in 0..ticks.len() {
+        let y = std.f32.round(plot.py(ticks[i]))
+        // The line at zero is where bars stand, so it is a little stronger.
+        let fill = if ticks[i] == 0.0 { sang.tint(t, 0.3) } else { t.palette.divider }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(plot.x, y, size.w - left, 1.0), fill })
+        let _ = v.paint_text(names[i], ui.PaintText {
+            at: ui.Rect.new(0.0, y - line * 0.5, left - 10.0, line), font: sang.theme_font(t, AXIS_PT, ui.FACE_REGULAR, .Right), color: t.palette.muted
+        })
+    }
+    let n = labels.len()
+    if n > 0 {
+        let gap = if !points { plot.w / n.to_f32() } else if n > 1 { plot.w / (n - 1).to_f32() } else { plot.w }
+        let widest: f32 = 1.0
+        // Enough to know how wide labels are, without measuring thousands.
+        let skip = n / 64 + 1
+        for i in 0..n { if i % skip == 0 { widest = std.num.max<f32>(widest, v.measure_text(labels[i], font) + 1.0) } }
+        let every = std.num.max<u64>(std.f32.ceil((widest + 12.0) / gap).to_u64(), 1)
+        let edge: f32 = -100.0
+        for i in 0..n {
+            if i % every != 0 { continue }
+            let w = v.measure_text(labels[i], font) + 1.0
+            let x = std.num.clamp<f32>(plot.px(i, n, points) - w * 0.5, 0.0, std.num.max<f32>(size.w - w, 0.0))
+            // One that was moved in from the right end may touch the one before it.
+            if x < edge + 8.0 { continue }
+            edge = x + w
+            let _ = v.paint_text(labels[i], ui.PaintText { at: ui.Rect.new(x, size.h - line, w, line), font, color: t.palette.muted })
+        }
+    }
+    plot
+}
+
+/// The middle of band `i` of `n`, or point `i` of `n`.
+fn Plot.px(p: Plot, i: u64, n: u64, points: bool) -> f32 {
+    if !points { return p.x + p.w * (i.to_f32() + 0.5) / n.to_f32() }
+    if n < 2 { return p.x + p.w * 0.5 }
+    p.x + p.w * i.to_f32() / (n - 1).to_f32()
+}

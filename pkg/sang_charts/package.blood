@@ -1,0 +1,9 @@
+/// `sang_charts`: charts that take their look from a `sang.Theme`.
+Package {
+    name: "sang_charts"
+    caps: []
+    deps: [
+        Dep { name: "sang", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

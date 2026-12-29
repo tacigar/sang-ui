@@ -1,0 +1,77 @@
+/// Axes: round steps, and numbers short enough to stand beside them.
+namespace sang_charts
+
+/// The span of an axis, from one round number to another.
+@derive(Copy, Eq, Show)
+pub struct Scale { pub min: f64, pub max: f64, pub step: f64 }
+
+/// The smallest of 1, 2, 5, 10, 20, 50 and so on, or of 0.5, 0.2, 0.1 and so on, that isn't below `x`.
+fn round_step(x: f64) -> f64 {
+    if !(x > 0.0) || !std.f64.is_finite(x) { return 1.0 }
+    let unit: f64 = 1.0
+    while unit * 10.0 <= x { unit *= 10.0 }
+    while unit > x { unit /= 10.0 }
+    // A little slack, or an error in the last digit would take the next step up.
+    for m in [1.0f64, 2.0, 5.0] { if unit * m >= x * 0.999999 { return unit * m } }
+    unit * 10.0
+}
+
+/// An axis that holds `lo` to `hi` with about `lines` steps.
+pub fn Scale.fit(lo: f64, hi: f64, lines: u64) -> Scale {
+    let (a, b) = if !std.f64.is_finite(lo) || !std.f64.is_finite(hi) || lo > hi { (0.0f64, 1.0f64) } else { (lo, hi) }
+    if a == b {
+        // One value: show it against zero, or between two steps if it is zero itself.
+        if a > 0.0 { a = 0.0 } else if a < 0.0 { b = 0.0 } else { b = 1.0 }
+    }
+    let step = round_step((b - a) / std.num.max<u64>(lines, 1).to_f64())
+    Scale { min: std.f64.floor(a / step + 1.0e-9) * step, max: std.f64.ceil(b / step - 1.0e-9) * step, step }
+}
+
+/// The values to mark, from the bottom up.
+pub fn Scale.ticks(s: Scale) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let first = std.f64.round(s.min / s.step)
+    let n = std.f64.round((s.max - s.min) / s.step).to_u64()
+    // Multiplied and not added up, so that errors don't grow.
+    for i in 0..n + 1 { out.push((first + i.to_f64()) * s.step) }
+    move out
+}
+
+/// Where `x` is on the axis: 0 at the lower end and 1 at the upper one.
+pub fn Scale.at(s: Scale, x: f64) -> f64 { (x - s.min) / (s.max - s.min) }
+
+/// `x` with commas and as many decimals as `step` needs. On an axis that reaches 10,000, in thousands, millions or billions.
+pub fn Scale.show(s: Scale, x: f64) -> str {
+    let top = std.num.max<f64>(std.f64.abs(s.min), std.f64.abs(s.max))
+    let (unit, mark): (f64, str) = if top >= 1.0e9 { (1.0e9, "B") } else if top >= 1.0e6 { (1.0e6, "M") } else if top >= 1.0e4 { (1.0e3, "K") } else { (1.0, "") }
+    if x == 0.0 { return "0" }
+    "${number(x / unit, decimals_of(s.step / unit))}${mark}"
+}
+
+fn decimals_of(step: f64) -> u64 {
+    let n: u64 = 0
+    let x = step
+    while n < 9 && std.f64.abs(x - std.f64.round(x)) > 1.0e-6 { x *= 10.0; n += 1 }
+    n
+}
+
+/// `x` with up to `decimals` digits after the point and commas between groups of three.
+fn number(x: f64, decimals: u64) -> str {
+    let plain = std.text.fmt_f64_fixed(std.f64.abs(x), decimals)
+    let whole = plain.find(".") ?? plain.len()
+    let out = if x < 0.0 { "−" } else { "" }
+    for i in 0..whole {
+        if i > 0 && (whole - i) % 3 == 0 { out = "${out}," }
+        out = "${out}${plain[i..i + 1]}"
+    }
+    "${out}${plain[whole..plain.len()]}"
+}
+
+/// A value on its own, such as at the end of a bar: at most two decimals, and none that are zero.
+fn value_text(x: f64) -> str {
+    for d in 0..2u64 {
+        let unit: f64 = if d == 0 { 1.0 } else { 10.0 }
+        if std.f64.abs(x * unit - std.f64.round(x * unit)) < 1.0e-6 { return number(x, d) }
+    }
+    number(x, 2)
+}

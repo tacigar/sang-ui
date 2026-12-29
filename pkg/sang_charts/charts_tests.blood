@@ -1,0 +1,166 @@
+namespace sang_charts.charts_tests
+
+@derive(Copy, Eq) enum Msg { None }
+
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1.0e-6 }
+
+test "axes go from one round number to another and hold the data" {
+    let cases: [(f64, f64, f64, f64, f64); 7] = [
+        (0.0, 94.0, 0.0, 100.0, 20.0), (0.0, 100.0, 0.0, 100.0, 20.0), (-12.0, 31.0, -20.0, 40.0, 10.0)
+        (0.0, 0.3, 0.0, 0.3, 0.1), (1003.0, 1018.0, 1000.0, 1020.0, 5.0), (0.0, 0.0, 0.0, 1.0, 0.2), (7.0, 7.0, 0.0, 8.0, 2.0)
+    ]
+    for (lo, hi, min, max, step) in cases {
+        let s = sang_charts.Scale.fit(lo, hi, 5)
+        assert near(s.min, min) && near(s.max, max) && near(s.step, step)
+    }
+}
+
+test "steps don't collect errors, and odd input still gives an axis" {
+    let t = sang_charts.Scale.fit(0.0, 0.7, 7).ticks()
+    assert t.len() == 8 && near(t[7], 0.7)
+    for (lo, hi) in [(std.f64.NAN, 1.0f64), (1.0, std.f64.INFINITY), (3.0, 1.0)] {
+        let s = sang_charts.Scale.fit(lo, hi, 5)
+        assert s.min == 0.0 && near(s.max, 1.0)
+    }
+}
+
+test "numbers on an axis are short, and all in one style" {
+    let a = sang_charts.Scale.fit(0.0, 7000.0, 5)
+    assert a.show(6000.0) == "6,000" && a.show(0.0) == "0"
+    let b = sang_charts.Scale.fit(0.0, 24_000.0, 5)
+    assert b.show(5000.0) == "5K" && b.show(25_000.0) == "25K"
+    let c = sang_charts.Scale.fit(0.0, 1_200_000.0, 5)
+    assert c.show(500_000.0) == "0.5M" && c.show(1_000_000.0) == "1.0M"
+    let d = sang_charts.Scale.fit(-0.3, 0.3, 5)
+    assert d.show(-0.2) == "−0.2"
+    assert sang_charts.value_text(1234.5) == "1,234.5" && sang_charts.value_text(12.0) == "12" && sang_charts.value_text(0.126) == "0.13"
+}
+
+test "a long line keeps its peaks, its ends' order and its gaps, and fits a canvas" {
+    let xs: Vec<f64> = []
+    for i in 0..10_000u64 { xs.push((i % 7).to_f64()) }
+    xs[4321] = 500.0
+    xs[8765] = -500.0
+    for i in 2000..2500u64 { xs[i] = std.f64.NAN }
+    let out = sang_charts.thinned(xs)
+    assert out.len() <= 240
+    let (peak, dip, gap) = (false, false, false)
+    for i in 0..out.len() {
+        if out[i].0 == 4321 { peak = true }
+        if out[i].0 == 8765 { dip = true }
+        if !std.f64.is_finite(out[i].1) { gap = true }
+        if i > 0 { assert out[i].0 > out[i - 1].0 }
+    }
+    assert peak && dip && gap
+}
+
+test "the eight colours differ in both themes, and later series are grey" {
+    for t in [sang.Theme.light(), sang.Theme.dark()] {
+        for i in 0..8u64 {
+            assert sang.contrast(sang_charts.series_color(t, i), t.palette.paper) >= 3.0
+            for k in 0..i { assert sang_charts.series_color(t, i) != sang_charts.series_color(t, k) }
+        }
+        assert sang_charts.series_color(t, 8) == t.palette.muted && sang_charts.series_color(t, 9) == t.palette.muted
+    }
+}
+
+struct App { series: Vec<sang_charts.Series>, bars: bool, values: bool = false }
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let labels: [str; 3] = ["Jan", "Feb", "Mar"]
+    let size = ui.Size { w: 400.0, h: 300.0 }
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        if s.bars { sang_charts.bar_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size, values: s.values) }
+        else { sang_charts.line_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size) }
+    }
+}
+
+fn show(s: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 500.0, 500.0)
+    w.reserve_paint(256)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    move w
+}
+
+/// The marks in the colour of series `i`, without its square in the legend.
+fn marks(w: ui.Scene<Msg>, i: u64) -> Vec<ui.PaintRect> {
+    let out: Vec<ui.PaintRect> = []
+    for p in w.slab.v.decl.paints {
+        if p.mark.fill == sang_charts.series_color(sang.Theme.light(), i) && p.mark.at.w != 10.0 { out.push(p.mark) }
+    }
+    move out
+}
+
+test "bars stand on zero, in proportion, and negative ones hang from it" {
+    let w = show(App { bars: true, series: [sang_charts.Series { name: "A", values: [10.0, 20.0, -10.0] }] })
+    // Each bar is a round shape and the square at zero.
+    let m = marks(w, 0)
+    assert m.len() == 6
+    let (a, b, c) = (m[0].at, m[2].at, m[4].at)
+    assert (a.y + a.h - b.y - b.h).abs() < 0.01 && (b.h - a.h * 2.0).abs() < 1.5
+    assert c.y > a.y + a.h && c.y < a.y + a.h + 1.5 && (c.h - a.h).abs() < 1.5
+    assert a.x < b.x && b.x < c.x
+}
+
+test "missing values and zeros draw no bar, and series keep the colour they were given" {
+    let w = show(App { bars: true, series: [
+        sang_charts.Series { name: "A", values: [std.f64.NAN, 0.0, 5.0], color: .Some(3) }, sang_charts.Series { name: "B", values: [1.0] }
+    ] })
+    assert marks(w, 3).len() == 2 && marks(w, 1).len() == 2 && marks(w, 0).len() == 0
+}
+
+test "a line leaves a gap at a missing value, and lone points get a dot" {
+    let line = ui.key("root").child("it").child("plot").child("line:0")
+    let whole = show(App { bars: false, series: [sang_charts.Series { name: "A", values: [1.0, 2.0, 3.0] }] })
+    assert whole.rect_of(line) is .Some && whole.slab.v.decl.strokes.len() == 2 && marks(whole, 0).len() == 1
+    let gap = show(App { bars: false, series: [sang_charts.Series { name: "A", values: [1.0, std.f64.NAN, 3.0] }] })
+    assert gap.slab.v.decl.strokes.len() == 0 && marks(gap, 0).len() == 2
+}
+
+test "charts without data draw their axes" {
+    for bars in [true, false] {
+        let empty: Vec<sang_charts.Series> = []
+        let _ = show(App { bars, series: move empty })
+        let w = show(App { bars, series: [sang_charts.Series { name: "A", values: [] }] })
+        assert w.slab.v.decl.paints.len() > 1 && marks(w, 0).len() == 0
+    }
+}
+
+test "screen readers hear what is in a chart" {
+    let s: Vec<sang_charts.Series> = [sang_charts.Series { name: "North", values: [1200.0, 3.5, std.f64.NAN] }, sang_charts.Series { name: "South", values: [] }]
+    assert sang_charts.summary("Sales", s, sang_charts.ChartProps { prefix: "$" }) == "Sales. North: 2 values from $3.5 to $1,200. South: no data"
+}
+
+test "labels below never touch, whatever the width" {
+    let labels: Vec<str> = ["2026-01-${i + 10}" for i in 0..50u64]
+    let s: Vec<sang_charts.Series> = [sang_charts.Series { name: "A", values: [i.to_f64() for i in 0..50u64] }]
+    for wide in 0..60u64 {
+        let w = ui.Scene.open<Msg>(64, 900.0, 500.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(wide, mut sh, ui.OutlineText {}) { wide, mut v =>
+            v.col("root", ui.Box { h: .Fill }) { mut v =>
+                sang_charts.line_chart(mut v, sang.Theme.light(), "it", "A", labels, s, ui.Size { w: 300.0 + wide.to_f32() * 7.0, h: 200.0 })
+            }
+        }
+        let (n, edge): (u64, f32) = (0, -100.0)
+        for p in w.slab.v.decl.paint_texts {
+            // Those lower than the lowest number of the axis.
+            if p.y < 180.0 { continue }
+            assert p.x >= edge + 7.9
+            edge = p.x + p.w
+            n += 1
+        }
+        assert n >= 2
+    }
+}
+
+test "the two shapes of a bar share their sides" {
+    let w = show(App { bars: true, series: [
+        sang_charts.Series { name: "A", values: [10.0, 20.0, 30.0] }, sang_charts.Series { name: "B", values: [5.0, 6.0, 7.0] }
+        sang_charts.Series { name: "C", values: [1.0, 2.0, 3.0] }
+    ] })
+    for i in 0..3u64 {
+        for m in marks(w, i) { assert m.at.x == std.f32.round(m.at.x) && m.at.w == std.f32.round(m.at.w) }
+    }
+}

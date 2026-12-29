@@ -1,0 +1,55 @@
+/// Bar charts.
+namespace sang_charts
+
+const BAR_MAX: f32 = 24.0
+const BAR_GAP: f32 = 2.0
+
+/// Bars that stand on zero, side by side for each label if there are several series. `label` says what the chart shows, for
+/// screen readers. `size` is that of the whole chart. For many labels use a `line_chart`.
+pub fn bar_chart<Msg>(
+    mut v: ui.View<Msg>, t: sang.Theme, key: str, label: str, labels: [str], series: [Series], size: ui.Size, p: ChartProps = ChartProps {},
+) {
+    v.col(key, ui.Box { w: .Fixed { pt: size.w } }) { mut v =>
+        let top = legend(mut v, t, series, size.w)
+        let area = ui.Size { w: size.w, h: std.num.max<f32>(size.h - top, 1.0) }
+        v.stack("plot", ui.Box { h: .Fixed { pt: area.h } }) { mut v =>
+            v.describe_image(summary(label, series, p))
+            let (lo, hi) = span(series, true)
+            let lines = std.num.clamp<u64>((area.h / LINE_GAP).to_u64(), 2, 8)
+            let plot = axes(mut v, t, labels, Scale.fit(lo, hi, lines), area, false, p)
+            let (n, k) = (labels.len(), series.len())
+            if n == 0 || k == 0 { return }
+            let band = plot.w / n.to_f32()
+            // Whole points, or the edges of the two shapes that make a bar wouldn't meet.
+            let w = std.f32.floor(std.num.clamp<f32>((band * 0.72 - BAR_GAP * (k - 1).to_f32()) / k.to_f32(), 1.0, BAR_MAX))
+            let whole = w * k.to_f32() + BAR_GAP * (k - 1).to_f32()
+            let zero = std.f32.round(plot.py(0.0))
+            let font = sang.theme_font(t, AXIS_PT, ui.FACE_MEDIUM, .Center)
+            let line = AXIS_PT * t.font_scale * 1.3
+            for i in 0..n {
+                for s in 0..k {
+                    if i >= series[s].values.len() || !std.f64.is_finite(series[s].values[i]) || series[s].values[i] == 0.0 { continue }
+                    let x = std.f32.round(plot.px(i, n, false) - whole * 0.5) + (w + BAR_GAP) * s.to_f32()
+                    let value = series[s].values[i]
+                    let end = plot.py(value)
+                    let h = std.num.max<f32>(std.f32.abs(zero - end), 1.0)
+                    let y = if value > 0.0 { zero - h } else { zero + 1.0 }
+                    let fill = color_of(t, series, s)
+                    let radius = std.num.min<f32>(4.0, std.num.min<f32>(w * 0.5, h * 0.5))
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius })
+                    // Only the far end is round: this squares the one at zero.
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, if value > 0.0 { zero - h * 0.5 } else { y }, w, h * 0.5), fill })
+                    if p.values {
+                        let text = "${p.prefix}${value_text(value)}${p.suffix}"
+                        let need = v.measure_text(text, font) + 1.0
+                        if need > (if k == 1 { band - 4.0 } else { w + BAR_GAP }) { continue }
+                        let ty = if value > 0.0 { y - line - 2.0 } else { y + h + 2.0 }
+                        // So that no line runs through the number.
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + (w - need) * 0.5 - 2.0, ty, need + 4.0, line), fill: t.palette.paper })
+                        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x + (w - need) * 0.5, ty, need, line), font, color: t.palette.text })
+                    }
+                }
+            }
+        }
+    }
+}
