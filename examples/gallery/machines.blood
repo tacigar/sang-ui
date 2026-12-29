@@ -1,0 +1,160 @@
+/// A long grid that asks a slow, made-up server only about the rows in sight.
+namespace gallery
+
+const MACHINES: u64 = 2000
+const MACHINE_COLS: [sang.GridColumn; 5] = [
+    sang.GridColumn { title: "Machine", width: 130.0 }
+    sang.GridColumn { title: "City", width: 125.0 }
+    // Sorting or filtering by these would need the load of every machine.
+    sang.GridColumn { title: "CPU", width: 108.0, number: true, sortable: false, filterable: false }
+    sang.GridColumn { title: "Memory", width: 128.0, number: true, sortable: false, filterable: false }
+    sang.GridColumn { title: "CPU, last hour", width: 190.0, sortable: false, filterable: false }
+]
+/// How often to look which rows are in sight. Rows that rush past in between cost nothing.
+const LOOK: std.time.Duration = std.time.millis(200)
+
+pub struct Load {
+    /// Percent.
+    pub cpu: f64
+    pub memory: f64
+    pub hour: Vec<f64>
+}
+
+@derive(Eq)
+pub enum MachineMsg { Look, Poll, Grid(sang.GridAct) }
+
+pub struct Machines {
+    pub grid: sang.Grid = new_machines()
+    pub loads: sang_query.Queries<u64, Load, str> = new_loads()
+    pub looking: bool = false
+    pub trips: u64 = 0
+    pub asked: u64 = 0
+}
+
+/// Loads are old after ten seconds. As the page keeps looking, those in sight then update by themselves.
+fn new_loads() -> sang_query.Queries<u64, Load, str> { sang_query.Queries.new<u64, Load, str>(fresh: std.time.seconds(10), retries: 1) }
+
+fn new_machines() -> sang.Grid { sang.Grid.new(MACHINE_COLS, MACHINES, machine_text) }
+
+fn machine_text(row: u64, col: u64) -> str {
+    match col {
+        0 => "node-${1000 + row}"
+        1 => CITIES[made_up(row, 6, 10)].clone()
+        // Search and sort can't know these.
+        _ => ""
+    }
+}
+
+pub struct Monitor {
+    loads: sang_query.Link<u64, Load, str>
+    trips: std.sync.Atomic<u64>
+    asked: std.sync.Atomic<u64>
+    /// The size of the window when it was last drawn, in points: `ui` tells it only to `draw`.
+    width: std.sync.Atomic<u64>
+    height: std.sync.Atomic<u64>
+}
+
+fn Monitor.new() -> Monitor {
+    Monitor {
+        loads: sang_query.Link.new<u64, Load, str>()
+        trips: std.sync.Atomic.new<u64>(0)
+        asked: std.sync.Atomic.new<u64>(0)
+        width: std.sync.Atomic.new<u64>(W.to_u64())
+        height: std.sync.Atomic.new<u64>(H.to_u64())
+    }
+}
+
+fn Monitor.release(move o: Monitor) {
+    let Monitor { loads, .. } = move o
+    loads.release()
+}
+
+fn Monitor.see(o: Monitor, w: f32, h: f32) {
+    o.width.store(w.to_u64(), .Relaxed)
+    o.height.store(h.to_u64(), .Relaxed)
+}
+
+/// One request about many machines.
+fn Monitor.read(o: Monitor, ids: [u64]) -> Vec<std.Result<Load, str>> needs { std.tasks.Tasks } {
+    let trip = o.trips.fetch_add(1, .Relaxed)
+    let _ = o.asked.fetch_add(ids.len(), .Relaxed)
+    let cut = lag(700)
+    let out: Vec<std.Result<Load, str>> = []
+    for i in 0..ids.len() {
+        // Every 40th machine is out of reach.
+        out.push(if cut || ids[i] % 40 == 7 { .Err("No answer") } else { .Ok(load_of(ids[i], trip)) })
+    }
+    move out
+}
+
+fn load_of(id: u64, trip: u64) -> Load {
+    let hour: Vec<f64> = []
+    let x = made_up(id, 7, 70).to_f64() + 10.0
+    for i in 0..30u64 {
+        x = std.num.clamp<f64>(x + made_up(id + i * 31 + trip * 7, 8 + i, 17).to_f64() - 8.0, 1.0, 100.0)
+        hour.push(x)
+    }
+    Load { cpu: x, memory: made_up(id, 9, 80).to_f64() + 15.0, hour: move hour }
+}
+
+fn Monitor.on(o: Monitor, mut s: Machines, here: bool, move msg: MachineMsg, mut cmds: ui.Cmds<Msg>, now: u64) {
+    match move msg {
+        .Look => {
+            s.looking = here
+            if !here { return }
+            let size = machines_size(o.width.load(.Relaxed).to_f32(), o.height.load(.Relaxed).to_f32())
+            if s.loads.want_only(o.loads, s.grid.in_sight(size), now) { cmds.after(sang_query.POLL, .Machine(.Poll)) }
+            cmds.after(LOOK, .Machine(.Look))
+        }
+        .Poll => {
+            if s.loads.collect(o.loads, now) { cmds.after(sang_query.POLL, .Machine(.Poll)) }
+            s.trips = o.trips.load(.Relaxed)
+            s.asked = o.asked.load(.Relaxed)
+        }
+        .Grid(a) => s.grid.apply(move a, MACHINE_COLS, MACHINES, machine_text, mut cmds)
+    }
+}
+
+/// Looks once and gives the server `wait` milliseconds, for a picture.
+fn Monitor.preview(o: Monitor, mut s: Machines, w: f32, h: f32, wait: u64) needs { std.sys.Clock } {
+    let cmds = ui.Cmds.new<Msg>()
+    o.see(w, h)
+    o.on(mut s, true, .Look, mut cmds, std.perf.now_ns())
+    let until = std.perf.now_ns() + wait * 1_000_000
+    while std.perf.now_ns() < until {
+        std.sys.Clock.sleep(sang_query.POLL)
+        o.on(mut s, true, .Poll, mut cmds, std.perf.now_ns())
+    }
+}
+
+/// The window without the bar, the sidebar, the title, the line above the grid and the space around the page.
+fn machines_size(w: f32, h: f32) -> ui.Size { ui.Size { w: w - 248.0, h: h - 184.0 } }
+
+fn machines(s: Machines, t: sang.Theme, mut v: ui.View<Msg>) {
+    sang.text(mut v, t, "about", "Only the rows in sight are fetched. Requests: ${s.trips}. Machines asked about: ${s.asked}.", variant: .BodySmall, ink: .Muted)
+    let size = machines_size(v.width(), v.height())
+    sang.data_grid(mut v, t, "machines", MACHINE_COLS, s.grid, size, machine_text, |mut v, row, col| {
+        if col < 2 { return false }
+        load_cell(s, t, mut v, row, col)
+        true
+    }, |move a| .Machine(.Grid(move a)))
+}
+
+fn load_cell(s: Machines, t: sang.Theme, mut v: ui.View<Msg>, row: u64, col: u64) {
+    match s.loads.status(row) {
+        .Idle | .Loading => sang.skeleton(mut v, t, "wait", .Fixed { pt: if col == 4 { 130.0 } else { 40.0 } }, 12.0)
+        .Failed => if col == 4 { sang.text(mut v, t, "error", "No answer", variant: .BodySmall, ink: .Tone(.Error)) }
+        .Ready => {
+            if s.loads.get(row) is .Some(e) {
+                if e.data is .Some(load) {
+                    let hot = load.cpu >= 80.0
+                    match col {
+                        2 => sang.text(mut v, t, "cpu", "${load.cpu.to_u64()}%", ink: if hot { .Tone(.Error) } else { .Default })
+                        3 => sang.text(mut v, t, "memory", "${load.memory.to_u64()}%")
+                        _ => sang_charts.sparkline(mut v, t, "hour", "CPU of node-${1000 + row} in the last hour", load.hour, ui.Size { w: 130.0, h: 24.0 }, if hot { .Error } else { .Neutral })
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,64 @@
+namespace gallery
+
+fn step(o: Monitor, mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Machine(m) => { let here = s.page == LIVE; o.on(mut s.machines, here, move m, mut cmds, std.perf.now_ns()); move cmds }
+        other => on(mut s, move other, move cmds)
+    }
+}
+
+/// Lets `ms` go by, with timers and a picture about every 5 ms.
+fn run(o: Monitor, mut s: State, mut w: ui.Scene<Msg>, ms: u64) needs { std.sys.Clock } {
+    let until = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < until {
+        std.sys.Clock.sleep(std.time.millis(5))
+        w.input_with(mut s, .Tick { now_ns: std.perf.now_ns() }, draw, |mut st, move m, move c| step(o, mut st, move m, move c))
+        w.invalidate()
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+fn ready(s: State, row: u64) -> bool { s.machines.loads.status(row) == .Ready }
+
+test "only the rows in sight are fetched, in one request, and rows that rush past are not" {
+    let o = Monitor.new()
+    let s = State {}
+    let quiet = ui.Cmds.new<Msg>()
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let watch = fork { o.loads.work_many(100, { ids => o.read(ids) }) }
+            let w = ui.Scene.open<Msg>(512, W, H)
+            run(o, mut s, mut w, 20)
+            assert o.trips.load(.Acquire) == 0
+            let .Some(r) = w.rect_of(ui.key("root").child("app").child("main").child("side").child("Live rows").child("action")) else { assert false; return }
+            w.input_with(mut s, .Down { x: r.x + 9.0, y: r.y + 9.0 }, draw, |mut st, move m, move c| step(o, mut st, move m, move c))
+            w.input_with(mut s, .Up { x: r.x + 9.0, y: r.y + 9.0 }, draw, |mut st, move m, move c| step(o, mut st, move m, move c))
+            assert s.page == LIVE
+            run(o, mut s, mut w, 1200)
+            assert ready(s, 0) && !ready(s, 40)
+            assert o.trips.load(.Acquire) == 1
+
+            // Past a thousand rows within one look.
+            for i in 1..=20u64 { s.machines.grid.apply(.ScrollTo(i.to_f64() * 2200.0), MACHINE_COLS, MACHINES, machine_text, mut quiet) }
+            run(o, mut s, mut w, 1300)
+            assert ready(s, 1001) && !ready(s, 500)
+            assert o.trips.load(.Acquire) == 2
+
+            // A taller window shows more rows.
+            let last = s.machines.grid.in_sight(machines_size(W, H)).len() + 998
+            assert !ready(s, last + 4)
+            o.see(W, H + 400.0)
+            run(o, mut s, mut w, 1200)
+            assert ready(s, last + 4)
+
+            // Away from the page, nothing looks.
+            s.page = 0
+            run(o, mut s, mut w, 300)
+            assert !s.machines.looking
+            o.loads.close()
+            std.tasks.Task.cancel(move watch)
+        }
+    }
+    o.release()
+}

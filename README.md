@@ -140,6 +140,20 @@ When you draw, `s.users.status(id)` is `Idle`, `Loading`, `Ready` or `Failed`, a
 
 The "Queries" page of the gallery (`examples/gallery/team.blood`) uses all of it.
 
+For a long `data_grid` whose cells are slow to get, fetch only the rows in sight:
+
+```blood
+// In `on`, every 200 ms while the grid is shown:
+.Look => if s.loads.want_only(link, s.grid.in_sight(size), now) { cmds.after(sang_query.POLL, .Poll) }
+
+// In `main`, up to 100 rows in one request:
+let worker = fork { link.work_many(100, { ids => load_many(ids) }) }
+```
+
+`want_only` also gives up on rows that scrolled away before their request was sent. Looking on a timer covers scrolling, sorting,
+filtering, a new window size and data that is no longer fresh, all in one place. See the "Live rows" page
+(`examples/gallery/machines.blood`). To sort by such a column, fetch it for every row first.
+
 ## Known gaps
 
 - Icon names are SF Symbols, which only macOS has. Other systems need a mapping.
@@ -161,6 +175,7 @@ The "Queries" page of the gallery (`examples/gallery/team.blood`) uses all of it
 - `table` and `data_table` draw every row and hold only text. Use `data_grid` for long data.
 - `data_grid` needs its size: `ui` doesn't tell it how much room there is, so work it out from `v.width()` and `v.height()`. Its columns always share that width: there is no scrolling
   sideways yet. All rows have the same height, cells can't be edited in place, and the selection goes by row number.
+- `ui` tells only `draw` how big the window is. To use `in_sight` in `on`, note the size there, as the "Live rows" page does.
 - Charts need their size, as `data_grid` does. Screen readers get the range of each series, or the values of the
   label that is pointed at. They expect to stand on `paper`, such as in a `card`.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it

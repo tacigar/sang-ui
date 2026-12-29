@@ -5,8 +5,9 @@ namespace gallery
 
 const W: f32 = 1080.0
 const H: f32 = 780.0
-const PAGES: [str; 11] = ["Buttons", "Inputs", "Pickers", "Data", "Grid", "Charts", "Lists", "Navigation", "Feedback", "Overlays", "Queries"]
-const ICONS: [str; 11] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "square.grid.3x3", "chart.bar", "list.bullet", "map", "bell", "square.on.square", "arrow.clockwise"]
+const PAGES: [str; 12] = ["Buttons", "Inputs", "Pickers", "Data", "Grid", "Charts", "Lists", "Navigation", "Feedback", "Overlays", "Queries", "Live rows"]
+const ICONS: [str; 12] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "square.grid.3x3", "chart.bar", "list.bullet", "map", "bell", "square.on.square", "arrow.clockwise", "server.rack"]
+const LIVE: u64 = 11
 const ACCENTS: [u32; 4] = [0xc81e3au32, 0x1d5fd1u32, 0x0f766eu32, 0x7c3aedu32]
 const ACCENT_NAMES: [str; 4] = ["Blood", "Blue", "Teal", "Violet"]
 const ROLES: [str; 4] = ["Engineer", "Designer", "Product manager", "Other"]
@@ -37,7 +38,7 @@ pub enum Msg {
     View(u64), Langs(sang.PicksAct), Tags(sang.PicksAct), City(str), CityPopup(sang.Popup), CityPick(u64)
     EndPopup(sang.TimePopup), End(std.time.TimeOfDay)
     StartPopup(sang.TimePopup), Start(std.time.TimeOfDay), AlarmPopup(sang.TimePopup), Alarm(std.time.TimeOfDay)
-    DatePopup(sang.DatePopup), Date(std.time.Date), Menu(sang.Popup), MenuPick(u64), Team(TeamMsg)
+    DatePopup(sang.DatePopup), Date(std.time.Date), Menu(sang.Popup), MenuPick(u64), Team(TeamMsg), Machine(MachineMsg)
 }
 
 pub struct State {
@@ -97,6 +98,7 @@ pub struct State {
     pub menu: sang.Popup = sang.Popup {}
     pub picked: str = "nothing yet"
     pub team: Team = Team {}
+    pub machines: Machines = Machines {}
 }
 
 fn theme(s: State) -> sang.Theme {
@@ -537,7 +539,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 sang.icon_button(mut v, t, "mode", "Switch theme", if s.dark { "sun.max" } else { "moon" }, .Dark)
             }
             v.row("main", ui.Box { h: .Fill }) { mut v =>
-                v.col("side", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: 3.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.scroll("side", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: 3.0, pad: ui.Insets.all(12.0) }) { mut v =>
                     for i in 0..PAGES.len() {
                         sang.nav_item(mut v, t, PAGES[i], PAGES[i], ICONS[i], i == s.page, .Page(i))
                     }
@@ -555,7 +557,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         7 => navigation(s, t, mut v)
                         8 => feedback(s, t, mut v)
                         9 => overlays(s, t, mut v)
-                        _ => team(s.team, t, mut v)
+                        10 => team(s.team, t, mut v)
+                        _ => machines(s.machines, t, mut v)
                     }
                 }
             }
@@ -588,7 +591,10 @@ fn toggle_people(mut s: State, x: sang.Rows) {
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
-        .Page(i) => s.page = i
+        .Page(i) => {
+            s.page = i
+            if i == LIVE && !s.machines.looking { s.machines.looking = true; cmds.send(.Machine(.Look)) }
+        }
         .Accent(i) => s.accent = i
         .Dark => s.dark = !s.dark
         .Hit => s.hits += 1
@@ -641,8 +647,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .MenuPick(i) => { s.picked = "entry ${i + 1}"; s.menu = sang.Popup {} }
         .Point(chart, i) => s.points[chart] = i
         .Spot(x) => s.spot = x
-        // Needs the server: see `main`.
-        .Team(_) => {}
+        // These need their servers: see `show`.
+        .Team(_) | .Machine(_) => {}
         .Snack(x) => {
             s.snack = x
             if x { cmds.after(std.time.millis(4000), .Snack(false)) }
@@ -680,6 +686,7 @@ pub fn main() -> u8 {
         let hover = false
         let member: Option<u64> = .None
         let wait: u64 = 0
+        let quiet = ui.Cmds.new<Msg>()
         let (w, h) = (W, H)
         let i: u64 = 0
         while i < args.len() {
@@ -722,6 +729,7 @@ pub fn main() -> u8 {
                 if args[i] == "--height" { h = (std.num.parse_u64(args[i + 1]) ?? 780).to_f32() }
                 if args[i] == "--page" { s.page = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, PAGES.len() - 1) }
                 if args[i] == "--member" { member = .Some(std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, MEMBERS.len() - 1)) }
+                if args[i] == "--scroll" { s.machines.grid.apply(.ScrollTo((std.num.parse_u64(args[i + 1]) ?? 0).to_f64()), MACHINE_COLS, MACHINES, machine_text, mut quiet) }
                 if args[i] == "--wait" { wait = std.num.parse_u64(args[i + 1]) ?? 0 }
                 if args[i] == "--accent" { s.accent = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, ACCENTS.len() - 1) }
             }
@@ -729,35 +737,42 @@ pub fn main() -> u8 {
         }
         let office = Office.new()
         defer office.release()
+        let monitor = Monitor.new()
+        defer monitor.release()
         let code: u8 = 0
         scope {
             // Two reads may run at the same time, and one write.
             let read = fork { office.reads.work({ id => office.read(id) }) }
             let read_too = fork { office.reads.work({ id => office.read(id) }) }
             let write = fork { office.writes.work({ change => office.write(change.0, change.1) }) }
+            let watch = fork { monitor.loads.work_many(100, { ids => monitor.read(ids) }) }
             if out != "" {
+                if s.page == LIVE { monitor.preview(mut s.machines, w, h, wait) }
                 if member is .Some(id) { office.preview(mut s.team, id, wait) }
                 code = snap(s, out, hover, w, h)
             } else {
-                code = show(office, mut s)
+                code = show(office, monitor, mut s)
             }
             office.close()
+            monitor.loads.close()
             std.tasks.Task.cancel(move read)
             std.tasks.Task.cancel(move read_too)
             std.tasks.Task.cancel(move write)
+            std.tasks.Task.cancel(move watch)
         }
         code
     }
 }
 
-fn show(office: Office, mut s: State) -> u8 needs { ui.WindowHost } {
+fn show(office: Office, monitor: Monitor, mut s: State) -> u8 needs { ui.WindowHost } {
     let sh = ui.Window.open(W, H, "sang", .Light, ui.SurfaceMode.Standard { min_w_pt: 860.0, min_h_pt: 520.0 })
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let scene = ui.Scene.new<Msg>(W, H)
-    sh.run_with(mut scene, mut s, 16, draw, { mut st, move msg, move cmds =>
+    sh.run_with(mut scene, mut s, 16, { st, mut v => monitor.see(v.width(), v.height()); draw(st, mut v) }, { mut st, move msg, move cmds =>
         match move msg {
             .Team(m) => { office.on(mut st.team, move m, mut cmds, std.perf.now_ns()); move cmds }
+            .Machine(m) => { let here = st.page == LIVE; monitor.on(mut st.machines, here, move m, mut cmds, std.perf.now_ns()); move cmds }
             other => on(mut st, move other, move cmds)
         }
     })
