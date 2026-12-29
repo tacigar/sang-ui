@@ -16,8 +16,10 @@ pub struct ChartProps {
     pub suffix: str = ""
     /// Make the axis of a line chart start at zero. That of a bar chart always holds zero.
     pub zero: bool = false
-    /// Write the value at the end of each bar that has room for it.
+    /// Write the value at the end of each bar that has room for it. On a stack, the total.
     pub values: bool = false
+    /// Put the bars of a label on top of each other, to show what a total is made of. An area chart always does.
+    pub stacked: bool = false
 }
 
 // Neighbours stay apart for people with any common kind of colour blindness, and each has a contrast of at least 3:1 with
@@ -48,9 +50,33 @@ fn span(series: [Series], zero: bool) -> (f64, f64) {
     if zero { (std.num.min<f64>(lo, 0.0), std.num.max<f64>(hi, 0.0)) } else { (lo, hi) }
 }
 
-/// What a screen reader says about a chart.
-fn summary(label: str, series: [Series], p: ChartProps) -> str {
+/// The smallest and largest totals when the values of each label are put on top of each other. Those below zero hang down.
+fn stack_span(series: [Series], n: u64) -> (f64, f64) {
+    let (lo, hi): (f64, f64) = (0.0, 0.0)
+    for i in 0..n {
+        let (down, up): (f64, f64) = (0.0, 0.0)
+        for s in series {
+            let x = value_at(s, i) ?? 0.0
+            if x > 0.0 { up += x } else { down += x }
+        }
+        lo = std.num.min<f64>(lo, down)
+        hi = std.num.max<f64>(hi, up)
+    }
+    (lo, hi)
+}
+
+fn value_at(s: Series, i: u64) -> Option<f64> { if i < s.values.len() && std.f64.is_finite(s.values[i]) { .Some(s.values[i]) } else { .None } }
+
+fn shown(x: Option<f64>, p: ChartProps) -> str { if x is .Some(n) { "${p.prefix}${value_text(n)}${p.suffix}" } else { "no data" } }
+
+/// What a screen reader says about a chart: the values of the label that is pointed at, or else the range of each series.
+fn summary(label: str, labels: [str], series: [Series], at: Option<u64>, p: ChartProps) -> str {
     let out = label.clone()
+    if at is .Some(i) && i < labels.len() {
+        out = "${out}. ${labels[i]}"
+        for s in series { out = "${out}. ${s.name}: ${shown(value_at(s, i), p)}" }
+        return out
+    }
     for s in series {
         let (lo, hi, n): (f64, f64, u64) = (0.0, 0.0, 0)
         for x in s.values {
@@ -60,7 +86,7 @@ fn summary(label: str, series: [Series], p: ChartProps) -> str {
             n += 1
         }
         out = if n == 0 { "${out}. ${s.name}: no data" } else {
-            "${out}. ${s.name}: ${n} values from ${p.prefix}${value_text(lo)}${p.suffix} to ${p.prefix}${value_text(hi)}${p.suffix}"
+            "${out}. ${s.name}: ${n} values from ${shown(.Some(lo), p)} to ${shown(.Some(hi), p)}"
         }
     }
     out
@@ -99,39 +125,48 @@ fn legend<Msg>(mut v: ui.View<Msg>, t: sang.Theme, series: [Series], room: f32) 
 
 /// Where the values are drawn, inside the axes.
 @derive(Copy)
-struct Plot { x: f32, y: f32, w: f32, h: f32, scale: Scale }
+struct Plot { x: f32, y: f32, w: f32, h: f32, scale: Scale, n: u64, points: bool }
 
 fn Plot.py(p: Plot, value: f64) -> f32 { p.y + p.h * (1.0 - p.scale.at(value)).to_f32() }
 
-/// Draws the lines across, their numbers and the labels below, on the open stack. `size` is that of the stack. The labels
-/// stand under the middle of equal bands, or with `points` from the left end to the right one.
-fn axes<Msg>(mut v: ui.View<Msg>, t: sang.Theme, labels: [str], scale: Scale, size: ui.Size, points: bool, p: ChartProps) -> Plot {
+fn tick_names(scale: Scale, p: ChartProps) -> Vec<str> { ["${p.prefix}${scale.show(x)}${p.suffix}" for x in scale.ticks()] }
+
+/// Finds the place for the values: `size` without the numbers at the left and the labels below. With `points` the labels go
+/// from the left end to the right one, and otherwise they stand under the middle of equal bands.
+fn plot_in<Msg>(mut v: ui.View<Msg>, t: sang.Theme, n: u64, span: (f64, f64), size: ui.Size, points: bool, p: ChartProps) -> Plot {
     let font = sang.theme_font(t, AXIS_PT, ui.FACE_REGULAR, .Left)
     let line = AXIS_PT * t.font_scale * 1.3
-    let ticks = scale.ticks()
-    let names: Vec<str> = ["${p.prefix}${scale.show(x)}${p.suffix}" for x in ticks]
+    let scale = Scale.fit(span.0, span.1, std.num.clamp<u64>((size.h / LINE_GAP).to_u64(), 2, 8))
     let side: f32 = 0.0
-    for n in names { side = std.num.max<f32>(side, v.measure_text(n, font)) }
-    let below = if labels.len() > 0 { line + 8.0 } else { line * 0.5 }
+    for name in tick_names(scale, p) { side = std.num.max<f32>(side, v.measure_text(name, font)) }
+    let below = if n > 0 { line + 8.0 } else { line * 0.5 }
     let left = std.f32.ceil(side) + 10.0
     // Half a number stands above the highest line. Points at the right end need room for their dot.
     let right: f32 = if points { 8.0 } else { 0.0 }
-    let plot = Plot {
+    Plot {
         x: left, y: line * 0.5, w: std.num.max<f32>(size.w - left - right, 1.0)
-        h: std.num.max<f32>(size.h - line * 0.5 - below, 1.0), scale
+        h: std.num.max<f32>(size.h - line * 0.5 - below, 1.0), scale, n, points
     }
+}
+
+/// Draws the lines across, their numbers and the labels below, on the open stack.
+fn axes<Msg>(mut v: ui.View<Msg>, t: sang.Theme, labels: [str], plot: Plot, size: ui.Size, p: ChartProps) {
+    let font = sang.theme_font(t, AXIS_PT, ui.FACE_REGULAR, .Left)
+    let line = AXIS_PT * t.font_scale * 1.3
+    let ticks = plot.scale.ticks()
+    let names = tick_names(plot.scale, p)
     for i in 0..ticks.len() {
         let y = std.f32.round(plot.py(ticks[i]))
         // The line at zero is where bars stand, so it is a little stronger.
         let fill = if ticks[i] == 0.0 { sang.tint(t, 0.3) } else { t.palette.divider }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(plot.x, y, size.w - left, 1.0), fill })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(plot.x, y, size.w - plot.x, 1.0), fill })
         let _ = v.paint_text(names[i], ui.PaintText {
-            at: ui.Rect.new(0.0, y - line * 0.5, left - 10.0, line), font: sang.theme_font(t, AXIS_PT, ui.FACE_REGULAR, .Right), color: t.palette.muted
+            at: ui.Rect.new(0.0, y - line * 0.5, plot.x - 10.0, line), font: sang.theme_font(t, AXIS_PT, ui.FACE_REGULAR, .Right), color: t.palette.muted
         })
     }
     let n = labels.len()
     if n > 0 {
-        let gap = if !points { plot.w / n.to_f32() } else if n > 1 { plot.w / (n - 1).to_f32() } else { plot.w }
+        let gap = if !plot.points { plot.w / n.to_f32() } else if n > 1 { plot.w / (n - 1).to_f32() } else { plot.w }
         let widest: f32 = 1.0
         // Enough to know how wide labels are, without measuring thousands.
         let skip = n / 64 + 1
@@ -141,19 +176,104 @@ fn axes<Msg>(mut v: ui.View<Msg>, t: sang.Theme, labels: [str], scale: Scale, si
         for i in 0..n {
             if i % every != 0 { continue }
             let w = v.measure_text(labels[i], font) + 1.0
-            let x = std.num.clamp<f32>(plot.px(i, n, points) - w * 0.5, 0.0, std.num.max<f32>(size.w - w, 0.0))
+            let x = std.num.clamp<f32>(plot.px(i) - w * 0.5, 0.0, std.num.max<f32>(size.w - w, 0.0))
             // One that was moved in from the right end may touch the one before it.
             if x < edge + 8.0 { continue }
             edge = x + w
             let _ = v.paint_text(labels[i], ui.PaintText { at: ui.Rect.new(x, size.h - line, w, line), font, color: t.palette.muted })
         }
     }
-    plot
 }
 
-/// The middle of band `i` of `n`, or point `i` of `n`.
-fn Plot.px(p: Plot, i: u64, n: u64, points: bool) -> f32 {
-    if !points { return p.x + p.w * (i.to_f32() + 0.5) / n.to_f32() }
-    if n < 2 { return p.x + p.w * 0.5 }
-    p.x + p.w * i.to_f32() / (n - 1).to_f32()
+/// The middle of band `i`, or point `i`.
+fn Plot.px(p: Plot, i: u64) -> f32 {
+    if !p.points { return p.x + p.w * (i.to_f32() + 0.5) / p.n.to_f32() }
+    if p.n < 2 { return p.x + p.w * 0.5 }
+    p.x + p.w * i.to_f32() / (p.n - 1).to_f32()
+}
+
+/// The label nearest to `x`. None beside the plot, such as over the numbers of the axis.
+fn Plot.nearest(p: Plot, x: f32) -> Option<u64> {
+    if p.n == 0 || !(x >= p.x - 8.0 && x <= p.x + p.w + 8.0) { return .None }
+    let part = std.num.clamp<f32>((x - p.x) / p.w, 0.0, 1.0)
+    let i = if p.points { std.f32.round(part * (p.n - 1).to_f32()) } else { std.f32.floor(part * p.n.to_f32()) }
+    .Some(std.num.min<u64>(i.to_u64(), p.n - 1))
+}
+
+/// Where a key moves to from `at`.
+fn Plot.key(p: Plot, at: Option<u64>, k: ui.KeyIn) -> Option<u64> {
+    if p.n == 0 { return at }
+    match k {
+        .Right => .Some(if at is .Some(i) { std.num.min<u64>(i + 1, p.n - 1) } else { 0 })
+        .Left => .Some(if at is .Some(i) { if i > 0 { std.num.min<u64>(i, p.n) - 1 } else { 0 } } else { p.n - 1 })
+        .Home => .Some(0)
+        .End => .Some(p.n - 1)
+        .Escape => .None
+        _ => at
+    }
+}
+
+/// The ring around a chart that has the keyboard focus.
+fn ring<Msg>(mut v: ui.View<Msg>, key: str) -> ui.StyleId { v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child(key) }) }
+
+/// Lets the pointer and the arrow keys choose a label of the plot that was just closed.
+fn follow<Msg>(mut v: ui.View<Msg>, plot: Plot, at: Option<u64>, point: |Option<u64>| -> Msg) {
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let to: Option<u64> = match e.kind {
+            .Move => plot.nearest(e.x)
+            .Leave => .None
+            .Blur => .None
+            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { plot.key(at, k) } else { at }
+            _ => at
+        }
+        if to == at { .Pass } else { .Send(point(to)) }
+    })
+}
+
+/// The values of one label, in a box beside the marks between `from` and `to` on the open stack. `size` is that of the stack.
+fn tip<Msg>(mut v: ui.View<Msg>, t: sang.Theme, title: str, rows: Vec<(Option<ui.Color>, str, str)>, from: f32, to: f32, size: ui.Size) {
+    let head = sang.theme_font(t, 12.0, ui.FACE_REGULAR, .Left)
+    let strong = sang.theme_font(t, 12.5, ui.FACE_SEMIBOLD, .Left)
+    let line = 12.5 * t.font_scale * 1.3
+    let step = line + 4.0
+    let values: f32 = 0.0
+    for r in rows { values = std.num.max<f32>(values, v.measure_text(r.1, strong) + 1.0) }
+    let wide = v.measure_text(title, head) + 1.0
+    for r in rows { wide = std.num.max<f32>(wide, 18.0 + values + 8.0 + v.measure_text(r.2, head) + 1.0) }
+    let (w, h) = (std.f32.ceil(wide) + 20.0, step * (rows.len() + 1).to_f32() + 14.0)
+    // On the right, or on the left where that has no room.
+    let left = std.f32.round(if to + w <= size.w { to } else { std.num.max<f32>(from - w, 0.0) })
+    v.row("tip", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.spacer("left", .Fixed { pt: left }, .Fixed { pt: 0.0 })
+        let st = v.style(ui.Style {
+            overlay: true, blocks_input: false, radius: t.radius * 0.75, bg: .Some(t.palette.paper), border: .Some(t.palette.divider), border_w: 1.0
+            shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.16
+        })
+        v.stack("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+            let _ = v.paint_text(title, ui.PaintText { at: ui.Rect.new(10.0, 8.0, w - 20.0, line), font: head, color: t.palette.muted })
+            for i in 0..rows.len() {
+                let (ink, value, name) = rows[i]
+                let y = 8.0 + step * (i + 1).to_f32()
+                if ink is .Some(c) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(10.0, y + line * 0.5 - 1.5, 12.0, 3.0), fill: c, radius: 1.5 }) }
+                let _ = v.paint_text(value, ui.PaintText { at: ui.Rect.new(28.0, y, values, line), font: strong, color: t.palette.text })
+                let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(28.0 + values + 8.0, y, w - 46.0 - values, line), font: head, color: t.palette.muted })
+            }
+        }
+    }
+}
+
+/// What the box says about label `i`. A stack is listed from the top down, with its total.
+fn tip_rows(t: sang.Theme, series: [Series], i: u64, stacked: bool, p: ChartProps) -> Vec<(Option<ui.Color>, str, str)> {
+    let k = series.len()
+    let out: Vec<(Option<ui.Color>, str, str)> = []
+    let sum: f64 = 0.0
+    for r in 0..k {
+        let s = if stacked { k - 1 - r } else { r }
+        let x = value_at(series[s], i)
+        sum += x ?? 0.0
+        out.push((.Some(color_of(t, series, s)), shown(x, p), series[s].name.clone()))
+    }
+    if stacked && k > 1 { out.push((.None, shown(.Some(sum), p), "Total")) }
+    move out
 }

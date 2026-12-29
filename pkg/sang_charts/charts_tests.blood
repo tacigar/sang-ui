@@ -1,6 +1,6 @@
 namespace sang_charts.charts_tests
 
-@derive(Copy, Eq) enum Msg { None }
+@derive(Copy, Eq) enum Msg { Point(Option<u64>) }
 
 fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1.0e-6 }
 
@@ -64,14 +64,15 @@ test "the eight colours differ in both themes, and later series are grey" {
     }
 }
 
-struct App { series: Vec<sang_charts.Series>, bars: bool, values: bool = false }
+struct App { series: Vec<sang_charts.Series>, bars: bool, values: bool = false, stacked: bool = false, area: bool = false, at: Option<u64> = .None }
 
 fn draw(s: App, mut v: ui.View<Msg>) {
     let labels: [str; 3] = ["Jan", "Feb", "Mar"]
     let size = ui.Size { w: 400.0, h: 300.0 }
     v.col("root", ui.Box { h: .Fill }) { mut v =>
-        if s.bars { sang_charts.bar_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size, values: s.values) }
-        else { sang_charts.line_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size) }
+        if s.bars { sang_charts.bar_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size, s.at, |i| .Point(i), values: s.values, stacked: s.stacked) }
+        else if s.area { sang_charts.area_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size, s.at, |i| .Point(i)) }
+        else { sang_charts.line_chart(mut v, sang.Theme.light(), "it", "Sales", labels, s.series, size, s.at, |i| .Point(i)) }
     }
 }
 
@@ -129,7 +130,7 @@ test "charts without data draw their axes" {
 
 test "screen readers hear what is in a chart" {
     let s: Vec<sang_charts.Series> = [sang_charts.Series { name: "North", values: [1200.0, 3.5, std.f64.NAN] }, sang_charts.Series { name: "South", values: [] }]
-    assert sang_charts.summary("Sales", s, sang_charts.ChartProps { prefix: "$" }) == "Sales. North: 2 values from $3.5 to $1,200. South: no data"
+    assert sang_charts.summary("Sales", ["Q1", "Q2", "Q3"], s, .None, sang_charts.ChartProps { prefix: "$" }) == "Sales. North: 2 values from $3.5 to $1,200. South: no data"
 }
 
 test "labels below never touch, whatever the width" {
@@ -140,7 +141,7 @@ test "labels below never touch, whatever the width" {
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(wide, mut sh, ui.OutlineText {}) { wide, mut v =>
             v.col("root", ui.Box { h: .Fill }) { mut v =>
-                sang_charts.line_chart(mut v, sang.Theme.light(), "it", "A", labels, s, ui.Size { w: 300.0 + wide.to_f32() * 7.0, h: 200.0 })
+                sang_charts.line_chart(mut v, sang.Theme.light(), "it", "A", labels, s, ui.Size { w: 300.0 + wide.to_f32() * 7.0, h: 200.0 }, .None, |i| .Point(i))
             }
         }
         let (n, edge): (u64, f32) = (0, -100.0)
@@ -163,4 +164,96 @@ test "the two shapes of a bar share their sides" {
     for i in 0..3u64 {
         for m in marks(w, i) { assert m.at.x == std.f32.round(m.at.x) && m.at.w == std.f32.round(m.at.w) }
     }
+}
+
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Point(i) => s.at = i }
+    move cmds
+}
+
+const PLOT: ui.Id = ui.key("root").child("it").child("plot")
+
+test "the pointer and the keyboard choose a label in every chart" {
+    for kind in 0..3u64 {
+        let s = App { bars: kind == 0, area: kind == 1, series: [sang_charts.Series { name: "A", values: [1.0, 2.0, 3.0] }] }
+        let w = show(s)
+        let .Some(r) = w.rect_of(PLOT) else { assert false; return }
+        let y = r.y + r.h * 0.5
+        w.input_with(mut s, .Move { x: r.x + r.w - 20.0, y }, draw, on)
+        assert s.at == .Some(2)
+        w.input_with(mut s, .Move { x: r.x + r.w * 0.55, y }, draw, on)
+        assert s.at == .Some(1)
+        // Over the numbers of the axis, and outside.
+        w.input_with(mut s, .Move { x: r.x + 2.0, y }, draw, on)
+        assert s.at is .None
+        w.input_with(mut s, .Move { x: r.x + r.w * 0.55, y }, draw, on)
+        w.input_with(mut s, .Move { x: 480.0, y: 480.0 }, draw, on)
+        assert s.at is .None
+
+        w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw, on)
+        assert w.focused() == PLOT
+        for (k, want) in [(ui.KeyIn.Right, 0u64), (.Right, 1), (.End, 2), (.Right, 2), (.Left, 1), (.Home, 0), (.Left, 0)] {
+            w.input_with(mut s, .Key { key: k, mods: ui.Mods {} }, draw, on)
+            assert s.at == .Some(want)
+        }
+        w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, on)
+        assert s.at is .None
+    }
+}
+
+test "the box with the values stays inside the chart and off the marks" {
+    for i in 0..3u64 {
+        for bars in [true, false] {
+            let w = show(App { bars, at: .Some(i), series: [sang_charts.Series { name: "A long name", values: [1.0, 2.0, 3.0] }] })
+            let (.Some(r), .Some(b)) = (w.rect_of(PLOT), w.rect_of(PLOT.child("tip").child("box"))) else { assert false; return }
+            assert b.x >= r.x && b.x + b.w <= r.x + r.w
+            if bars {
+                // Two shapes for each bar.
+                let m = marks(w, 0)[i * 2].at
+                assert r.x + m.x + m.w <= b.x || r.x + m.x >= b.x + b.w
+            }
+        }
+    }
+    // A label that is gone, such as after a filter, shows nothing.
+    let w = show(App { bars: true, at: .Some(9), series: [sang_charts.Series { name: "A", values: [1.0, 2.0, 3.0] }] })
+    assert w.rect_of(PLOT.child("tip")) is .None
+}
+
+test "a stack adds up, with gaps between its parts, and goes down for values below zero" {
+    let w = show(App { bars: true, stacked: true, series: [
+        sang_charts.Series { name: "A", values: [10.0, 10.0, std.f64.NAN] }, sang_charts.Series { name: "B", values: [10.0, -10.0, 10.0] }
+    ] })
+    // Only the outermost part is round, so it takes two shapes.
+    let (a, b) = (marks(w, 0), marks(w, 1))
+    assert a.len() == 3 && b.len() == 6
+    let (low, high) = (a[0].at, b[0].at)
+    assert low.x == high.x && (low.y - high.y - high.h - 2.0).abs() < 0.01 && (low.h - high.h - 2.0).abs() < 1.5
+    // The second goes down from zero, and the third stands on it without a gap.
+    let zero = low.y + low.h
+    assert (b[2].at.y - zero - 1.0).abs() < 0.01
+    assert (b[4].at.y + b[4].at.h - zero).abs() < 0.01
+}
+
+test "areas lie on top of each other, and a missing value counts as zero" {
+    let s: Vec<sang_charts.Series> = [
+        sang_charts.Series { name: "A", values: [10.0, std.f64.NAN, 10.0] }, sang_charts.Series { name: "B", values: [10.0, 20.0, 30.0] }
+    ]
+    assert sang_charts.stack_span(s, 3) == (0.0, 40.0)
+    let w = show(App { bars: false, area: true, at: .Some(0), series: move s })
+    // Two pieces of two triangles below B, and none below A, which has no neighbours.
+    assert w.slab.v.decl.tris.len() == 4 && w.slab.v.decl.strokes.len() == 2
+    // A is at 10. B's dots are at the right end, at 40, and at the label pointed at, at 20.
+    let a = [m.at.y for m in marks(w, 0) if m.at.h == 8.0]
+    let b = [m.at.y for m in marks(w, 1) if m.at.h == 8.0]
+    assert a.len() == 3 && b.len() == 2 && a[0] == a[1]
+    assert b[0] < b[1] && ((a[0] - b[1]) * 3.0 - (a[0] - b[0])).abs() < 0.1
+}
+
+test "the box lists a stack from the top down with its total" {
+    let s: Vec<sang_charts.Series> = [sang_charts.Series { name: "A", values: [1.5] }, sang_charts.Series { name: "B", values: [2.0] }]
+    let p = sang_charts.ChartProps { suffix: "%" }
+    let rows = sang_charts.tip_rows(sang.Theme.light(), s, 0, true, p)
+    assert rows.len() == 3 && rows[0].2 == "B" && rows[1].1 == "1.5%" && rows[2].1 == "3.5%" && rows[2].0 is .None
+    assert sang_charts.tip_rows(sang.Theme.light(), s, 0, false, p).len() == 2
+    assert sang_charts.summary("Load", ["Mon"], s, .Some(0), p) == "Load. Mon. A: 1.5%. B: 2%"
 }
