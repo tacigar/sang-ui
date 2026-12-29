@@ -1,0 +1,242 @@
+namespace sang.grid_tests
+
+const COLS: [sang.GridColumn; 3] = [
+    sang.GridColumn { title: "Name" }, sang.GridColumn { title: "Amount", number: true }, sang.GridColumn { title: "Note" }
+]
+const NAMES: [str; 4] = ["Ben", "Aiko", "dev", "Chloe"]
+const AMOUNTS: [str; 4] = ["94", "1,280", "", "9"]
+
+@derive(Eq) enum Msg { Grid(sang.GridAct) }
+
+/// The first four rows are short lists of values, the rest are numbered.
+fn text(r: u64, c: u64) -> str {
+    if r >= 4 { return if c == 1 { "${r}" } else { "row ${r}" } }
+    if c == 0 { NAMES[r].clone() } else if c == 1 { AMOUNTS[r].clone() } else { "n" }
+}
+
+struct App { g: sang.Grid, rows: u64 }
+
+fn app(rows: u64) -> App { App { g: sang.Grid.new(COLS, rows, text, 600.0, 220.0), rows } }
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    sang.data_grid(mut v, sang.Theme.light(), "it", COLS, s.g, text, |mut v, r, c| {
+        if c != 2 || r != 0 { return false }
+        v.text("own", "drawn", ui.StyleId.none())
+        true
+    }, |move a| .Grid(move a))
+}
+
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Grid(a) => s.g.apply(move a, COLS, s.rows, text, mut cmds) }
+    move cmds
+}
+
+fn frame(mut s: App, mut w: ui.Scene<Msg>) {
+    w.input_with(mut s, .Tick { now_ns: w.now_ns + 2_000_000_000 }, draw, on)
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn act(mut s: App, move a: sang.GridAct) {
+    let cmds = ui.Cmds.new<Msg>()
+    s.g.apply(move a, COLS, s.rows, text, mut cmds)
+}
+
+fn open(mut s: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(512, 700.0, 700.0)
+    frame(mut s, mut w)
+    move w
+}
+
+fn drag(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id, dx: f32, dy: f32) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w * 0.5, r.y + std.num.min<f32>(r.h * 0.5, 4.0))
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    if dx != 0.0 || dy != 0.0 { w.input_with(mut s, .Move { x: x + dx, y: y + dy }, draw, on) }
+    w.input_with(mut s, .Up { x: x + dx, y: y + dy }, draw, on)
+    frame(mut s, mut w)
+}
+
+fn click(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) { drag(mut s, mut w, id, 0.0, 0.0) }
+
+fn head(c: u64) -> ui.Id { ui.key("it").child("head").child("h:${c}") }
+fn row(r: u64) -> ui.Id { ui.key("it").child("body").child("view").child("rows").index(r).child("row") }
+
+test "sorting goes by value, ignores case, and leaves blanks last either way" {
+    let s = app(4)
+    act(mut s, .Order(.Some(sang.Sort { col: 1 })))
+    assert s.g.shown == [3u64, 0, 1, 2]
+    act(mut s, .Order(.Some(sang.Sort { col: 1, descending: true })))
+    assert s.g.shown == [1u64, 0, 3, 2]
+    act(mut s, .Order(.Some(sang.Sort { col: 0 })))
+    assert s.g.shown == [1u64, 0, 3, 2]
+    // Equal values keep the order of the data, also downwards.
+    act(mut s, .Order(.Some(sang.Sort { col: 2, descending: true })))
+    assert s.g.shown == [0u64, 1, 2, 3]
+}
+
+test "a title sorts up, down, and then not at all" {
+    let s = app(4)
+    let w = open(mut s)
+    let id = head(0).child("top").child("title").child("action")
+    click(mut s, mut w, id)
+    assert s.g.order == .Some(sang.Sort { col: 0 })
+    click(mut s, mut w, id)
+    assert s.g.order == .Some(sang.Sort { col: 0, descending: true })
+    click(mut s, mut w, id)
+    assert s.g.order is .None && s.g.shown == [0u64, 1, 2, 3]
+}
+
+test "filters on numbers take comparisons and ranges, and half-typed ones do nothing" {
+    let s = app(20)
+    let cases: [(str, u64); 9] = [
+        (">15", 6), (">=15", 7), ("<9", 5), ("<=9", 7), ("9..11", 4), ("18..", 4), ("..5", 2), ("９", 2), (">", 20)
+    ]
+    for c in cases {
+        act(mut s, .Filter { col: 1, text: c.0.clone() })
+        assert s.g.shown.len() == c.1
+    }
+}
+
+test "search and filters work together, and the search skips hidden columns" {
+    let s = app(20)
+    act(mut s, .Search("N"))
+    assert s.g.shown == [0u64, 1, 2, 3]
+    act(mut s, .Filter { col: 0, text: "o" })
+    assert s.g.shown == [1u64, 3]
+    act(mut s, .Hide(2))
+    assert s.g.shown.len() == 0
+    act(mut s, .ClearFilters)
+    assert s.g.shown.len() == 20 && s.g.search == ""
+}
+
+test "only rows in sight are drawn, and the wheel moves them" {
+    let s = app(10_000)
+    let w = open(mut s)
+    assert w.rect_of(row(0)) is .Some && w.rect_of(row(4)) is .Some && w.rect_of(row(20)) is .None
+    let .Some(before) = w.rect_of(row(3)) else { assert false; return }
+    w.input_with(mut s, .Wheel { x: before.x + 200.0, y: before.y + 5.0, dy: 100.0 }, draw, on)
+    frame(mut s, mut w)
+    let .Some(after) = w.rect_of(row(3)) else { assert false; return }
+    assert (before.y - after.y - 100.0).abs() < 0.01
+
+    act(mut s, .ScrollBy(1.0e9))
+    frame(mut s, mut w)
+    let .Some(last) = w.rect_of(row(9_999)) else { assert false; return }
+    let .Some(body) = w.rect_of(ui.key("it").child("body")) else { assert false; return }
+    assert (last.y + last.h - body.y - body.h).abs() < 1.5
+    assert w.rect_of(row(0)) is .None
+}
+
+test "dragging the thumb to the end shows the last row" {
+    let s = app(10_000)
+    let w = open(mut s)
+    drag(mut s, mut w, ui.key("it").child("body").child("view").child("bar").child("action"), 0.0, 400.0)
+    assert w.rect_of(row(9_999)) is .Some
+}
+
+test "keys scroll while the rows have the focus" {
+    let s = app(100)
+    let w = open(mut s)
+    w.input_with(mut s, .Focus { id: ui.key("it").child("body") }, draw, on)
+    w.input_with(mut s, .Key { key: .End }, draw, on)
+    frame(mut s, mut w)
+    assert w.rect_of(row(99)) is .Some
+    w.input_with(mut s, .Key { key: .Home }, draw, on)
+    frame(mut s, mut w)
+    assert w.rect_of(row(0)) is .Some
+}
+
+test "losing rows can't leave the grid scrolled past them" {
+    let s = app(1000)
+    act(mut s, .ScrollBy(20_000.0))
+    s.rows = 10
+    s.g.refresh(COLS, 10, text)
+    let w = open(mut s)
+    // Five rows fit, so the first of the last five is in sight.
+    assert w.rect_of(row(5)) is .Some
+}
+
+test "select all takes only the rows that pass the filter" {
+    let s = app(20)
+    act(mut s, .Filter { col: 1, text: ">15" })
+    let w = open(mut s)
+    click(mut s, mut w, ui.key("it").child("head").child("all").child("action"))
+    assert s.g.picks() == 6 && s.g.picked[1] && !s.g.picked[4]
+    act(mut s, .Order(.Some(sang.Sort { col: 1, descending: true })))
+    frame(mut s, mut w)
+    // The first row shown is now Aiko's, and its checkbox changes her row.
+    assert s.g.shown[0] == 1
+    click(mut s, mut w, row(1).child("check").child("action"))
+    assert !s.g.picked[1] && s.g.picks() == 5
+}
+
+test "a dragged line gives width from one column to the next, within limits" {
+    let s = app(4)
+    let w = open(mut s)
+    let .Some(a) = w.rect_of(head(0)) else { assert false; return }
+    let .Some(b) = w.rect_of(head(1)) else { assert false; return }
+    let grip = head(0).child("top").child("grip").child("action")
+    drag(mut s, mut w, grip, 40.0, 0.0)
+    let .Some(a2) = w.rect_of(head(0)) else { assert false; return }
+    let .Some(b2) = w.rect_of(head(1)) else { assert false; return }
+    assert (a2.w - a.w - 40.0).abs() < 0.1 && (b.w - b2.w - 40.0).abs() < 0.1
+    drag(mut s, mut w, grip, 5000.0, 0.0)
+    let .Some(b3) = w.rect_of(head(1)) else { assert false; return }
+    assert (b3.w - 64.0).abs() < 0.1
+    w.input_with(mut s, .Focus { id: grip }, draw, on)
+    w.input_with(mut s, .Key { key: .Left }, draw, on)
+    frame(mut s, mut w)
+    let .Some(b4) = w.rect_of(head(1)) else { assert false; return }
+    assert (b4.w - 74.0).abs() < 0.1
+}
+
+test "columns move past hidden ones, and the last one stays" {
+    let s = app(4)
+    act(mut s, .Hide(1))
+    act(mut s, .Move { col: 0, right: true })
+    assert s.g.columns() == [2u64, 0]
+    act(mut s, .Move { col: 0, right: true })
+    assert s.g.columns() == [2u64, 0]
+    act(mut s, .Hide(0))
+    act(mut s, .Hide(2))
+    assert s.g.columns() == [2u64]
+    act(mut s, .Hide(1))
+    assert s.g.columns().len() == 2
+}
+
+test "the menu of a column takes the focus to its filter, and Escape gives it back" {
+    let s = app(20)
+    let w = open(mut s)
+    let menu = head(1).child("top").child("menu").child("action")
+    click(mut s, mut w, menu)
+    assert s.g.panel == .Column(1)
+    assert w.eph.focus == head(1).child("popup").child("panel").child("filter").child("input")
+    w.input_with(mut s, .Commit { text: ">15" }, draw, on)
+    assert s.g.filters[1] == ">15" && s.g.shown.len() == 6
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert s.g.panel is .Closed && w.eph.focus == menu
+}
+
+test "a cell can be drawn by the caller" {
+    let s = app(4)
+    let w = open(mut s)
+    assert w.rect_of(row(0).child("c:2").child("own")) is .Some
+    assert w.rect_of(row(1).child("c:2").child("text")) is .Some
+}
+
+test "long text ends in an ellipsis and fits" {
+    let v = ui.View.new<Msg>(8, 100.0, 100.0)
+    let font = ui.Font {}
+    let out = sang.fit_line(mut v, "日本語の長い文章 and more", font, 60.0)
+    assert out.ends_with("…") && v.measure_text(out, font) <= 60.0
+    assert sang.fit_line(mut v, "ab", font, 60.0) == "ab"
+}
+
+test "refresh after rows go away drops their selection" {
+    let s = app(20)
+    act(mut s, .Pick(.One(19)))
+    s.g.refresh(COLS, 5, text)
+    assert s.g.picks() == 0 && s.g.shown.len() == 5
+}

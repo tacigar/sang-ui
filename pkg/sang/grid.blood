@@ -1,0 +1,648 @@
+/// A table for many rows: it draws only those in sight, and people can search, filter, sort and resize it.
+namespace sang
+
+pub struct GridColumn {
+    pub title: str
+    /// In points, before the columns are stretched or squeezed to fill the grid.
+    pub width: f32 = 160.0
+    /// Line up on the right, sort by value, and let filters compare, as in `>100` or `10..20`.
+    pub number: bool = false
+    pub sortable: bool = true
+    pub filterable: bool = true
+}
+
+/// What is open over a grid.
+@derive(Copy, Eq, Show) pub enum GridPanel { Closed, Columns, Column(u64) }
+
+/// The state of a `data_grid`. Make it with `Grid.new`, change it with `apply`, and call `refresh` when the data changes.
+/// Rows and columns are always numbered as in the data, however they are shown.
+pub struct Grid {
+    /// The size of the whole grid and of its scrolling part. When the window changes, set them and the rest follows.
+    pub width: f32 = 720.0
+    pub height: f32 = 400.0
+    /// Less space around each row.
+    pub dense: bool = false
+    pub order: Option<Sort> = .None
+    pub search: str = ""
+    /// The filter text of each column.
+    pub filters: Vec<str> = []
+    /// The rows that pass the filters, in order.
+    pub shown: Vec<u64> = []
+    /// Whether each row is selected. Filtered rows stay selected.
+    pub picked: Vec<bool> = []
+    /// All columns, from left to right.
+    pub places: Vec<u64> = []
+    pub hidden: Vec<bool> = []
+    pub widths: Vec<f32> = []
+    pub panel: GridPanel = .Closed
+    /// How far the rows are scrolled, in points.
+    offset: f64 = 0.0
+    /// Widths or offset when a drag began.
+    held_widths: Vec<f32> = []
+    held_offset: f64 = 0.0
+}
+
+@derive(Eq)
+pub enum GridAct {
+    Order(Option<Sort>)
+    Search(str)
+    Filter { col: u64, text: str }
+    ClearFilters
+    Pick(Rows)
+    /// `focus` gets the keyboard focus.
+    Panel { panel: GridPanel, focus: ui.Id }
+    Hide(u64)
+    Move { col: u64, right: bool }
+    Dense
+    ScrollBy(f64)
+    /// The pointer on the scroll bar: where it was pressed and where it is, from the bar's top.
+    Bar { kind: ui.DragKind, from: f32, to: f32 }
+    /// The line at the right of a column, dragged by `by` in all, or moved by the keyboard.
+    Resize { kind: ui.DragKind, col: u64, by: f32 }
+    Nudge { col: u64, by: f32 }
+}
+
+const GRID_CHECK: f32 = 46.0
+const GRID_BAR: f32 = 14.0
+const GRID_MIN_COL: f32 = 64.0
+const GRID_HEAD: f32 = 42.0
+const GRID_GRIP: f32 = 9.0
+const GRID_THUMB: f32 = 28.0
+const GRID_MENU: f32 = 232.0
+
+/// `text` gives the text at a row and column of the data.
+pub fn Grid.new(cols: [GridColumn], rows: u64, text: |u64, u64| -> str, width: f32 = 720.0, height: f32 = 400.0) -> Grid {
+    let g = Grid { width, height }
+    g.refresh(cols, rows, text)
+    move g
+}
+
+/// Works out again which rows are shown and in what order. Call it after the data changes. The selection goes by row
+/// number, so if rows moved, correct `picked` too.
+pub fn Grid.refresh(mut g: Grid, cols: [GridColumn], rows: u64, text: |u64, u64| -> str) {
+    if g.places.len() != cols.len() {
+        g.places = []
+        g.hidden = []
+        g.widths = []
+        g.filters = []
+        g.order = .None
+        for i in 0..cols.len() {
+            g.places.push(i)
+            g.hidden.push(false)
+            g.widths.push(cols[i].width)
+            g.filters.push("")
+        }
+    }
+    while g.picked.len() < rows { g.picked.push(false) }
+    g.picked.truncate(rows)
+
+    let tests: Vec<GridTest> = []
+    for i in 0..cols.len() { tests.push(grid_test(cols[i], g.filters[i])) }
+    let want = std.text.lower(g.search.trim())
+    let seen: Vec<u64> = g.columns()
+    g.shown = []
+    for r in 0..rows {
+        let ok = true
+        for i in 0..cols.len() {
+            if tests[i] is .Any { continue }
+            if !tests[i].passes(text(r, i)) { ok = false; break }
+        }
+        if ok && want != "" {
+            ok = false
+            for i in seen { if std.text.lower(text(r, i)).contains(want) { ok = true; break } }
+        }
+        if ok { g.shown.push(r) }
+    }
+    if g.order is .Some(by) && by.col < cols.len() { grid_sort(mut g.shown, by, cols[by.col].number, |r| text(r, by.col)) }
+    g.scroll_to(g.offset)
+}
+
+/// Sorts by keys that are read once per row. Rows without a value come last either way, and equal rows keep their order.
+fn grid_sort(mut shown: Vec<u64>, by: Sort, number: bool, text: |u64| -> str) {
+    if number {
+        let keys: Vec<(f64, u64)> = []
+        let blank: Vec<u64> = []
+        for r in shown { if parse_number(text(r)) is .Some(x) { keys.push((x, r)) } else { blank.push(r) } }
+        std.slice.sort_by(mut keys, |a, b| {
+            let up: Ordering = if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal }
+            grid_order(up, by.descending, a.1, b.1)
+        })
+        shown.clear()
+        for k in keys { shown.push(k.1) }
+        for r in blank { shown.push(r) }
+    } else {
+        let keys: Vec<(str, u64)> = []
+        let blank: Vec<u64> = []
+        for r in shown {
+            let x = std.text.lower(text(r).trim())
+            if x == "" { blank.push(r) } else { keys.push((x, r)) }
+        }
+        std.slice.sort_by(mut keys, |a, b| grid_order(a.0.cmp(b.0), by.descending, a.1, b.1))
+        shown.clear()
+        for k in keys { shown.push(k.1) }
+        for r in blank { shown.push(r) }
+    }
+}
+
+fn grid_order(up: Ordering, descending: bool, a: u64, b: u64) -> Ordering {
+    if up is .Equal { a.cmp(b) } else if descending { up.reverse() } else { up }
+}
+
+@derive(Copy, Eq, Show)
+struct Bounds { min: f64 = -1.0e300, max: f64 = 1.0e300, above: bool = false, below: bool = false }
+
+enum GridTest { Any, Has(str), Within(Bounds) }
+
+fn grid_test(col: GridColumn, filter: str) -> GridTest {
+    let want = filter.trim()
+    if want == "" { return .Any }
+    if !col.number { return .Has(std.text.lower(want)) }
+    // Half-typed bounds such as `>` don't filter yet.
+    if parse_bounds(want) is .Some(b) { .Within(b) } else { .Any }
+}
+
+fn GridTest.passes(t: GridTest, text: str) -> bool {
+    match t {
+        .Any => true
+        .Has(want) => std.text.lower(text).contains(want)
+        .Within(b) => if parse_number(text) is .Some(x) {
+            (if b.above { x > b.min } else { x >= b.min }) && (if b.below { x < b.max } else { x <= b.max })
+        } else { false }
+    }
+}
+
+/// Reads `>1`, `>=1`, `<1`, `<=1`, `1..2`, `1..`, `..2` or `1`.
+fn parse_bounds(text: str) -> Option<Bounds> {
+    let x = text.trim()
+    let n = x.len()
+    if x.starts_with(">=") { return .Some(Bounds { min: parse_number(x[2..n])? }) }
+    if x.starts_with("<=") { return .Some(Bounds { max: parse_number(x[2..n])? }) }
+    if x.starts_with(">") { return .Some(Bounds { min: parse_number(x[1..n])?, above: true }) }
+    if x.starts_with("<") { return .Some(Bounds { max: parse_number(x[1..n])?, below: true }) }
+    if x.contains("..") {
+        let at = x.find("..") ?? 0
+        let (a, b) = (x[0..at].trim(), x[at + 2..n].trim())
+        if a == "" && b == "" { return .None }
+        let out = Bounds {}
+        if a != "" { out.min = parse_number(a)? }
+        if b != "" { out.max = parse_number(b)? }
+        return .Some(out)
+    }
+    let v = parse_number(x)?
+    .Some(Bounds { min: v, max: v })
+}
+
+/// The columns that aren't hidden, from left to right.
+pub fn Grid.columns(g: Grid) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in g.places { if !g.hidden[c] { out.push(c) } }
+    move out
+}
+
+/// How many rows are selected.
+pub fn Grid.picks(g: Grid) -> u64 {
+    let n: u64 = 0
+    for x in g.picked { if x { n += 1 } }
+    n
+}
+
+fn Grid.row_h(g: Grid) -> f32 { if g.dense { 34.0 } else { 44.0 } }
+
+fn Grid.max_offset(g: Grid) -> f64 {
+    let x = g.shown.len().to_f64() * g.row_h().to_f64() - g.height.to_f64()
+    if x > 0.0 { x } else { 0.0 }
+}
+
+fn Grid.scroll_to(mut g: Grid, to: f64) { g.offset = std.num.clamp<f64>(to, 0.0, g.max_offset()) }
+
+/// The rows to draw, and where.
+fn Grid.window(g: Grid) -> ui.ListAt {
+    let n = g.shown.len()
+    let h = g.row_h().to_f64()
+    let at = std.num.min<u64>((g.offset / h).to_u64(), n)
+    let room = (g.height.to_f64() / h).to_u64() + 2
+    ui.ListAt {
+        first: at.saturating_sub(2), end: std.num.min<u64>(at + room, n), anchor: at
+        top: (at.to_f64() * h - g.offset).to_f32(), sticky: .None, count: n
+    }
+}
+
+/// The scroll bar's thumb: its top and height.
+fn Grid.thumb(g: Grid) -> (f32, f32) {
+    let view = g.height.to_f64()
+    let whole = view + g.max_offset()
+    let h = std.num.max<f64>(view * view / whole, GRID_THUMB.to_f64())
+    let y = if whole > view { g.offset / (whole - view) * (view - h) } else { 0.0 }
+    (y.to_f32(), h.to_f32())
+}
+
+/// The width of each of `seen`: their own widths, scaled to fill the grid, and none too narrow to use.
+fn Grid.fitted(g: Grid, seen: Vec<u64>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let room = g.width - 2.0 - GRID_CHECK - GRID_BAR
+    let n = seen.len()
+    if n == 0 { return move out }
+    let least = std.num.min<f32>(GRID_MIN_COL, room / n.to_f32())
+    for _ in seen { out.push(0.0) }
+    // Each round fixes the columns that would get too narrow, and shares the rest among the others.
+    for _ in 0..n {
+        let (left, total): (f32, f32) = (room, 0.0)
+        for i in 0..n { if out[i] > 0.0 { left -= out[i] } else { total += std.num.max<f32>(g.widths[seen[i]], 1.0) } }
+        let again = false
+        for i in 0..n {
+            if out[i] == 0.0 && std.num.max<f32>(g.widths[seen[i]], 1.0) * left / total < least { out[i] = least; again = true }
+        }
+        if again { continue }
+        for i in 0..n { if out[i] == 0.0 { out[i] = std.num.max<f32>(g.widths[seen[i]], 1.0) * left / total } }
+        break
+    }
+    move out
+}
+
+/// Does what the component asked for. `text` is the one `Grid.new` got.
+pub fn Grid.apply<Msg>(mut g: Grid, move act: GridAct, cols: [GridColumn], rows: u64, text: |u64, u64| -> str, mut cmds: ui.Cmds<Msg>) {
+    match move act {
+        .Order(x) => { g.order = x; g.offset = 0.0; g.refresh(cols, rows, text) }
+        .Search(x) => { g.search = move x; g.offset = 0.0; g.refresh(cols, rows, text) }
+        .Filter { col, text: x } => { g.filters[col] = move x; g.offset = 0.0; g.refresh(cols, rows, text) }
+        .ClearFilters => {
+            g.search = ""
+            for i in 0..g.filters.len() { g.filters[i] = "" }
+            g.offset = 0.0
+            g.refresh(cols, rows, text)
+        }
+        .Pick(.One(r)) => g.picked[r] = !g.picked[r]
+        .Pick(.All) => {
+            let all = check_all(g.shown.len(), |i| g.picked[g.shown[i]]) is .On
+            for r in g.shown { g.picked[r] = !all }
+        }
+        .Panel { panel, focus } => { g.panel = panel; cmds.focus(focus) }
+        .Hide(col) => {
+            // One column always stays.
+            if g.hidden[col] || g.columns().len() > 1 { g.hidden[col] = !g.hidden[col] }
+            if g.panel is .Column(_) { g.panel = .Closed }
+            // The search looks only at columns that are shown.
+            if g.search != "" { g.refresh(cols, rows, text) }
+        }
+        .Move { col, right } => {
+            let seen = g.columns()
+            for i in 0..seen.len() {
+                if seen[i] != col || (if right { i + 1 >= seen.len() } else { i == 0 }) { continue }
+                let other = seen[if right { i + 1 } else { i - 1 }]
+                for k in 0..g.places.len() {
+                    if g.places[k] == col { g.places[k] = other } else if g.places[k] == other { g.places[k] = col }
+                }
+                break
+            }
+        }
+        .Dense => {
+            let top = g.offset / g.row_h().to_f64()
+            g.dense = !g.dense
+            g.scroll_to(top * g.row_h().to_f64())
+        }
+        .ScrollBy(x) => g.scroll_to(g.offset + x)
+        .Bar { kind, from, to } => {
+            let (y, h) = g.thumb()
+            let scale = g.max_offset() / std.num.max<f64>((g.height - h).to_f64(), 1.0)
+            if kind is .Start {
+                // A press beside the thumb brings its middle there.
+                if from < y || from > y + h { g.scroll_to((from - h * 0.5).to_f64() * scale) }
+                g.held_offset = g.offset
+            } else if kind is .Cancel {
+                g.scroll_to(g.held_offset)
+            } else {
+                g.scroll_to(g.held_offset + (to - from).to_f64() * scale)
+            }
+        }
+        .Resize { kind, col, by } => g.resize(kind, col, by)
+        .Nudge { col, by } => { g.resize(.Start, col, 0.0); g.resize(.End, col, by) }
+    }
+}
+
+/// What one column gains, the next one loses.
+fn Grid.resize(mut g: Grid, kind: ui.DragKind, col: u64, by: f32) {
+    let seen = g.columns()
+    if kind is .Start {
+        let now = g.fitted(seen)
+        for i in 0..seen.len() { g.widths[seen[i]] = now[i] }
+        g.held_widths = g.widths.clone()
+    }
+    if g.held_widths.len() != g.widths.len() { return }
+    for i in 0..seen.len() {
+        if seen[i] != col || i + 1 >= seen.len() { continue }
+        let next = seen[i + 1]
+        let both = g.held_widths[col] + g.held_widths[next]
+        let least = std.num.min<f32>(GRID_MIN_COL, both * 0.5)
+        let w = if kind is .Cancel { g.held_widths[col] } else { std.num.clamp<f32>(g.held_widths[col] + by, least, both - least) }
+        g.widths[col] = w
+        g.widths[next] = both - w
+        break
+    }
+}
+
+/// `text` on one line of `room` pt, ending in `…` if it is too long.
+fn fit_line<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let ends: Vec<u64> = [0u64]
+    let at: u64 = 0
+    for c in text.chars() {
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        ends.push(at)
+    }
+    let (lo, hi): (u64, u64) = (0, ends.len() - 1)
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if v.measure_text("${text[0..ends[mid]]}…", font) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    "${text[0..ends[lo]].trim()}…"
+}
+
+/// A table for thousands of rows, with a search field, filters, and columns that can be sorted, resized, moved and hidden.
+/// `text` is the one `Grid.new` got. `cell` may draw a cell itself and return `true`; for `false` the grid shows the text.
+/// Its rows and columns are numbered as in the data. The caller owns `g`, and answers `send` with `Grid.apply`.
+///
+/// The search field is `key/tools/search/input`, titles are `key/head/h:<col>/top/title/action`, their menus
+/// `key/head/h:<col>/top/menu/action`, and checkboxes `key/head/all/action` and `key/body/view/rows/<row>/row/check/action`.
+/// With the keyboard focus on `key/body`, the arrow keys, Page Up, Page Down, Home and End scroll.
+pub fn data_grid<Msg>(
+    mut v: ui.View<Msg>, t: Theme, key: str, cols: [GridColumn], g: Grid, text: |u64, u64| -> str,
+    cell: |mut ui.View<Msg>, u64, u64| -> bool, send: |move GridAct| -> Msg, tone: Tone = .Primary,
+) {
+    let seen = g.columns()
+    let widths = g.fitted(seen)
+    let frame = v.style(ui.Style { pad: ui.Insets.all(1.0), ..paper_style(t, .Outlined) })
+    let whole = v.open_col(key, ui.Box { w: .Fixed { pt: g.width }, style: frame })
+    grid_tools(mut v, t, cols, g, send, tone)
+    divider(mut v, t, "above")
+    grid_head(mut v, t, cols, g, seen, widths, send, tone)
+    divider(mut v, t, "below")
+
+    let c = t.tone(tone)
+    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), focus_for: v.scope_id().child("body") })
+    let body = v.open_col("body", ui.Box { h: .Fixed { pt: g.height }, style: ring })
+    let view = v.open_row("view", ui.Box { h: .Fill })
+    if g.shown.len() == 0 {
+        v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            sang.text(mut v, t, "text", "No rows to show", ink: .Muted)
+            if g.picked.len() > 0 { button(mut v, t, "clear", "Clear search and filters", send(.ClearFilters), variant: .Text, tone: tone, size: .Sm) }
+        }
+    } else {
+        let at = g.window()
+        let h = g.row_h()
+        let list = v.open_list("rows", ui.Box { h: .Fill }, at)
+        for i in at.first..at.end {
+            let r = g.shown[i]
+            let on = g.picked[r]
+            let line = v.open_col_ix(r, ui.Box { h: .Fixed { pt: h } })
+            let st = v.style(ui.Style {
+                bg: .Some(if on { c.soft } else { ui.Color.clear() })
+                hover_bg: .Some(if on { c.soft_hover } else { tint(t, 0.04) })
+            })
+            let row = v.open_row("row", ui.Box { h: .Fill, align: .Center, style: st })
+            v.spacer("lead", .Fixed { pt: 16.0 }, .Fixed { pt: 0.0 })
+            let name = if seen.len() > 0 { text(r, seen[0]) } else { "row" }
+            check_cell(mut v, t, "check", "Select ${name}", tone, Check.of(on), send(.Pick(.One(r))))
+            v.spacer("gap", .Fixed { pt: GRID_CHECK - 34.0 }, .Fixed { pt: 0.0 })
+            for k in 0..seen.len() {
+                let col = seen[k]
+                let clip = v.style(ui.Style { clip_children: true })
+                let end = cols[col].number
+                let slot = v.open_row("c:${col}", ui.Box {
+                    w: .Fixed { pt: widths[k] }, h: .Fill, align: .Center, justify: if end { .End } else { .Start }
+                    pad: ui.Insets.xy(8.0, 0.0), style: clip
+                })
+                if !cell(mut v, r, col) {
+                    let font = t.font(.Body, .Left)
+                    let shown = fit_line(mut v, text(r, col), font, widths[k] - 16.0)
+                    v.text("text", shown, v.style(ui.Style { font, color: .Some(t.palette.text) }))
+                }
+                v.end(move slot)
+            }
+            v.end(move row)
+            divider(mut v, t, "line")
+            v.end(move line)
+        }
+        v.end(move list)
+    }
+    grid_bar(mut v, t, g, send)
+    v.end(move view)
+    v.end(move body)
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let by: f64 = match e.kind {
+            .Wheel { dy, .. } => if std.f32.is_finite(dy) { dy.to_f64() } else { 0.0 }
+            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { grid_key(g, k) } else { 0.0 }
+            _ => 0.0
+        }
+        // At an end the page around the grid scrolls on.
+        let to = std.num.clamp<f64>(g.offset + by, 0.0, g.max_offset())
+        if to == g.offset { .Pass } else { .Send(send(.ScrollBy(by))) }
+    })
+    v.describe(0u8, "Rows")
+
+    divider(mut v, t, "foot")
+    v.row("status", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        let all = g.picked.len()
+        let n = g.shown.len()
+        let picks = g.picks()
+        sang.text(mut v, t, "picks", if picks > 0 { "${grouped(picks)} selected" } else { "" }, variant: .Caption, ink: .Muted, fill: true)
+        sang.text(mut v, t, "rows", if n == all { "${grouped(n)} rows" } else { "${grouped(n)} of ${grouped(all)} rows" }, variant: .Caption, ink: .Muted)
+    }
+    v.end(move whole)
+}
+
+/// `n` with a comma between groups of three digits.
+fn grouped(n: u64) -> str {
+    let x = "${n}"
+    let out = ""
+    for i in 0..x.len() {
+        if i > 0 && (x.len() - i) % 3 == 0 { out = "${out}," }
+        out = "${out}${x[i..i + 1]}"
+    }
+    out
+}
+
+/// How far a key scrolls.
+fn grid_key(g: Grid, key: ui.KeyIn) -> f64 {
+    let row = g.row_h().to_f64()
+    let page = g.height.to_f64() - row
+    match key {
+        .Up => -row
+        .Down => row
+        .PageUp => -page
+        .PageDown => page
+        .Home => -g.offset
+        .End => g.max_offset() - g.offset
+        _ => 0.0
+    }
+}
+
+fn grid_tools<Msg>(mut v: ui.View<Msg>, t: Theme, cols: [GridColumn], g: Grid, send: |move GridAct| -> Msg, tone: Tone) {
+    let tools = v.open_row("tools", ui.Box { align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 10.0) })
+    v.stack("search", ui.Box { w: .Fixed { pt: 260.0 }, h: .Fixed { pt: 36.0 } }) { mut v =>
+        let base = field_style(t, tone, g.search == "", false, false, 34.0, v.scope_id().child("input"))
+        v.field("input", "Search", g.search, .{ h: .Fixed { pt: 36.0 }, style: v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 34.0, bottom: 8.0 }, ..base }) }, |move x| send(.Search(move x)))
+        field_icon(mut v, t, "magnifyingglass")
+    }
+    grid_chips(mut v, t, cols, g, send, tone)
+    icon_button(mut v, t, "dense", if g.dense { "More space around rows" } else { "Less space around rows" }, if g.dense { "rectangle.expand.vertical" } else { "rectangle.compress.vertical" }, send(.Dense))
+    let slot = v.open_col("columns", ui.Box { w: .Fixed { pt: 36.0 }, align: .End })
+    let open = g.panel is .Columns
+    let button = v.scope_id().child("show").child("action")
+    let first = v.scope_id().child("popup").child("panel").index(if g.places.len() > 0 { g.places[0] } else { 0 }).child("item").child("action")
+    let flip = send(if open { .Panel { panel: .Closed, focus: button } } else { .Panel { panel: .Columns, focus: first } })
+    icon_button(mut v, t, "show", "Columns", "rectangle.split.3x1", move flip)
+    v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+    if open {
+        v.key(.Escape, ui.Mods {}, send(.Panel { panel: .Closed, focus: button }))
+        let panel = popup(mut v, t, .{ w: .Fixed { pt: 220.0 }, align_end: true }, send(.Panel { panel: .Closed, focus: button }))
+        for c in g.places { v.row_ix(c, ui.Box {}) { mut v => check_row(mut v, t, tone, cols[c].title, !g.hidden[c], send(.Hide(c))) } }
+        popup_end(mut v, move panel)
+    }
+    v.end(move slot)
+    v.end(move tools)
+}
+
+/// The filters in use, each with a cross to remove it. They stay on the line of the search field, so that the grid doesn't
+/// move while someone types a filter: those without room are only counted.
+fn grid_chips<Msg>(mut v: ui.View<Msg>, t: Theme, cols: [GridColumn], g: Grid, send: |move GridAct| -> Msg, tone: Tone) {
+    let row = v.open_row("filters", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let left = g.width - 440.0
+    let more: u64 = 0
+    for c in g.places {
+        let x = g.filters[c].trim()
+        if x == "" { continue }
+        let label = "${cols[c].title}: ${x}"
+        let w = v.measure_text(label, theme_font(t, 12.5, ui.FACE_MEDIUM, .Left)) + 47.0
+        if more > 0 || w > left { more += 1; continue }
+        left -= w
+        chip_action(mut v, t, "f:${c}", label, true, send(.Filter { col: c, text: "" }), tone: tone)
+    }
+    if more > 0 { chip(mut v, t, "more", "+${more}", tone: tone) }
+    v.end(move row)
+}
+
+fn grid_head<Msg>(
+    mut v: ui.View<Msg>, t: Theme, cols: [GridColumn], g: Grid, seen: Vec<u64>, widths: Vec<f32>,
+    send: |move GridAct| -> Msg, tone: Tone,
+) {
+    let st = v.style(ui.Style { bg: .Some(tint(t, 0.04)) })
+    let head = v.open_row("head", ui.Box { h: .Fixed { pt: GRID_HEAD }, align: .Center, style: st })
+    v.spacer("lead", .Fixed { pt: 16.0 }, .Fixed { pt: 0.0 })
+    check_cell(mut v, t, "all", "Select all rows", tone, check_all(g.shown.len(), |i| g.picked[g.shown[i]]), send(.Pick(.All)))
+    v.spacer("gap", .Fixed { pt: GRID_CHECK - 34.0 }, .Fixed { pt: 0.0 })
+    let x = GRID_CHECK
+    for k in 0..seen.len() {
+        let c = seen[k]
+        let open = g.panel == .Column(c)
+        let slot = v.open_col("h:${c}", ui.Box { w: .Fixed { pt: widths[k] }, h: .Fill, align: if x + GRID_MENU > g.width { .End } else { .Start } })
+        let id = v.scope_id()
+        let top = v.open_row("top", ui.Box { h: .Fixed { pt: GRID_HEAD }, align: .Center })
+        grid_title(mut v, t, cols[c], g, c, widths[k] - 28.0 - GRID_GRIP, send)
+        let menu = id.child("top").child("menu").child("action")
+        let panel = id.child("popup").child("panel")
+        let first = if cols[c].filterable { panel.child("filter").child("input") } else { panel.child("hide").child("item") }
+        let flip = send(if open { .Panel { panel: .Closed, focus: menu } } else { .Panel { panel: .Column(c), focus: first } })
+        let lit = g.filters[c].trim() != ""
+        icon_button(mut v, t, "menu", "${cols[c].title} column", if lit { "line.3.horizontal.decrease.circle.fill" } else { "ellipsis" }, move flip, size: .Sm, tone: if lit { tone } else { .Neutral })
+        if k + 1 < seen.len() { grid_grip(mut v, t, cols[c].title, c, send) } else { v.spacer("grip", .Fixed { pt: GRID_GRIP }, .Fixed { pt: 0.0 }) }
+        v.end(move top)
+        if open { grid_menu(mut v, t, cols[c], g, c, k, seen.len(), menu, send, tone) }
+        v.end(move slot)
+        x += widths[k]
+    }
+    v.end(move head)
+}
+
+/// Sorting goes up, down, and back to the order of the data.
+fn grid_next(now: Option<Sort>, col: u64) -> Option<Sort> {
+    match now {
+        .Some(s) => if s.col != col { .Some(Sort { col }) } else if s.descending { .None } else { .Some(Sort { col, descending: true }) }
+        .None => .Some(Sort { col })
+    }
+}
+
+fn grid_title<Msg>(mut v: ui.View<Msg>, t: Theme, col: GridColumn, g: Grid, c: u64, w: f32, send: |move GridAct| -> Msg) {
+    let now: Option<bool> = if g.order is .Some(o) && o.col == c { .Some(o.descending) } else { .None }
+    let ink = if now is .Some { t.palette.text } else { t.palette.muted }
+    v.stack("title", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        if col.sortable {
+            bare_button(mut v, col.title, send(.Order(grid_next(g.order, c))))
+            v.describe(0u8, match now { .None => "not sorted", .Some(down) => if down { "descending" } else { "ascending" } })
+        }
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 }, justify: if col.number { .End } else { .Start } }) { mut v =>
+            if col.sortable { v.decorative() }
+            let font = theme_font(t, 12.5, ui.FACE_SEMIBOLD, .Left)
+            let shown = fit_line(mut v, col.title, font, w - 12.0 - (if now is .Some { 16.0 } else { 0.0 }))
+            v.text("text", shown, v.style(ui.Style { font, color: .Some(ink) }))
+            if now is .Some(down) { icon(mut v, "mark", if down { "arrow.down" } else { "arrow.up" }, 11.0, ink) }
+        }
+    }
+}
+
+/// The line between two titles. Dragging it, or Left and Right on the keyboard, moves it.
+fn grid_grip<Msg>(mut v: ui.View<Msg>, t: Theme, title: str, col: u64, send: |move GridAct| -> Msg) {
+    v.stack("grip", ui.Box { w: .Fixed { pt: GRID_GRIP }, h: .Fill }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: 2.0
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(tint(t, 0.16)), pressed_bg: .Some(tint(t, 0.24))
+        })
+        v.button_box("action", "Width of ${title}", .Fill, .Fill, st, send(.Nudge { col, by: 0.0 }))
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> { .Some(send(.Resize { kind: e.kind, col, by: e.dx })) })
+        v.on_key(.Left, ui.Mods {}, send(.Nudge { col, by: -10.0 }))
+        v.on_key(.Right, ui.Mods {}, send(.Nudge { col, by: 10.0 }))
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: v.style(ui.Style { bg: .Some(t.palette.divider) }) })
+        }
+    }
+}
+
+fn grid_menu<Msg>(
+    mut v: ui.View<Msg>, t: Theme, col: GridColumn, g: Grid, c: u64, at: u64, count: u64, menu: ui.Id,
+    send: |move GridAct| -> Msg, tone: Tone,
+) {
+    v.key(.Escape, ui.Mods {}, send(.Panel { panel: .Closed, focus: menu }))
+    let panel = popup(mut v, t, .{ w: .Fixed { pt: GRID_MENU } }, send(.Panel { panel: .Closed, focus: menu }))
+    if col.filterable {
+        let bad = col.number && g.filters[c].trim() != "" && parse_bounds(g.filters[c]) is .None
+        v.col("filter", ui.Box { pad: ui.Insets.all(4.0) }) { mut v =>
+            let st = v.style(field_style(t, tone, g.filters[c] == "", bad, false, 12.0, v.scope_id().child("input")))
+            v.field("input", "Filter ${col.title}", g.filters[c], .{ h: .Fixed { pt: 38.0 }, style: st }, |move x| send(.Filter { col: c, text: move x }))
+            v.on_key(.Enter, ui.Mods {}, send(.Panel { panel: .Closed, focus: menu }))
+            if col.number { field_note(mut v, t, "Such as 100, >100 or 10..20", if bad { "Try 100, >100 or 10..20" } else { "" }) }
+        }
+        divider(mut v, t, "line")
+    }
+    let sorted: Option<bool> = if g.order is .Some(o) && o.col == c { .Some(o.descending) } else { .None }
+    if col.sortable {
+        grid_entry(mut v, t, "up", "Sort ascending", "arrow.up", sorted == .Some(false), send(.Order(.Some(Sort { col: c }))))
+        grid_entry(mut v, t, "down", "Sort descending", "arrow.down", sorted == .Some(true), send(.Order(.Some(Sort { col: c, descending: true }))))
+        grid_entry(mut v, t, "unsort", "Clear sort", "arrow.up.arrow.down", false, send(.Order(.None)), sorted is .None)
+        divider(mut v, t, "line2")
+    }
+    grid_entry(mut v, t, "left", "Move left", "arrow.left", false, send(.Move { col: c, right: false }), at == 0)
+    grid_entry(mut v, t, "right", "Move right", "arrow.right", false, send(.Move { col: c, right: true }), at + 1 >= count)
+    grid_entry(mut v, t, "hide", "Hide column", "eye.slash", false, send(.Hide(c)), count <= 1)
+    popup_end(mut v, move panel)
+}
+
+fn grid_entry<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, symbol: str, lit: bool, move msg: Msg, disabled: bool = false) {
+    v.stack(key, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v => menu_row(mut v, t, MenuItem { label: label.clone(), icon: symbol.clone(), disabled }, lit, move msg) }
+}
+
+fn grid_bar<Msg>(mut v: ui.View<Msg>, t: Theme, g: Grid, send: |move GridAct| -> Msg) {
+    if g.max_offset() <= 0.0 { v.spacer("bar", .Fixed { pt: GRID_BAR }, .Fixed { pt: 0.0 }); return }
+    let (y, h) = g.thumb()
+    v.stack("bar", ui.Box { w: .Fixed { pt: GRID_BAR }, h: .Fill }) { mut v =>
+        let id = v.scope_id().child("action")
+        bare_button(mut v, "Scroll bar", send(.ScrollBy(0.0)))
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> { .Some(send(.Bar { kind: e.kind, from: e.start_y - e.rect.y, to: e.y - e.rect.y })) })
+        v.describe_range(g.offset.to_f32(), 0.0, g.max_offset().to_f32())
+        v.col("track", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: y })
+            let st = v.style(ui.Style { corners: .Capsule, bg: .Some(tint(t, if v.is_hovered(id) { 0.42 } else { 0.26 })) })
+            v.col("thumb", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: h }, style: st }) { mut v => v.spacer("fill", .Fill, .Fill) }
+        }
+    }
+}
