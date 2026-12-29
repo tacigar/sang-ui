@@ -95,6 +95,51 @@ The colours of neighbouring series stay apart for people with colour blindness, 
 later series are grey, so put them together as "Other". In a scatter chart, where any two colours can meet, the points also
 differ in shape. A value that isn't finite is missing.
 
+### Queries
+
+`sang_query` fetches data in the background and keeps it by key, in the spirit of TanStack Query. It needs neither `sang`
+nor `ui`, and no permissions: your app does the fetching.
+
+```blood
+@derive(Eq)
+pub enum Msg { Open(u64), Poll }
+pub struct State { users: sang_query.Queries<u64, str, str> = new_users(), open: u64 = 0 }
+fn new_users() -> sang_query.Queries<u64, str, str> { sang_query.Queries.new<u64, str, str>(fresh: std.time.seconds(30)) }
+
+fn on(link: sang_query.Link<u64, str, str>, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let now = std.perf.now_ns()
+    let more = match msg {
+        .Open(id) => { s.open = id; s.users.want(link, id, now) }
+        .Poll => s.users.collect(link, now)
+    }
+    if more { cmds.after(sang_query.POLL, .Poll) }
+}
+
+pub fn main() {
+    let link = sang_query.Link.new<u64, str, str>()
+    provide { std.sys.Host, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            // `load` gives a `std.Result<str, str>`. Fork more workers to fetch more at the same time.
+            let worker = fork { link.work({ id => load(id) }) }
+            let _ = ui.app.run("Users", 400.0, 300.0, State {}, draw, { mut s, move msg, mut cmds => on(link, mut s, move msg, mut cmds) })
+            link.close()
+            std.tasks.Task.cancel(move worker)
+        }
+    }
+    link.release()
+}
+```
+
+When you draw, `s.users.status(id)` is `Idle`, `Loading`, `Ready` or `Failed`, and `s.users.get(id)` has the `data`, the
+`error`, and whether it is `fetching`.
+
+- `want` fetches a key unless its data is fresh or on its way. Old data stays in view until the new data arrives.
+- A fetch that fails is tried three more times, with longer and longer waits. See `QueryProps`.
+- `invalidate` marks a key as old, and `put` sets its data. An answer from before such a change doesn't replace the data.
+- `Mutation` sends changes. When its `collect` gives `Saved`, `put` the answer or `invalidate` what it changed.
+
+The "Queries" page of the gallery (`examples/gallery/team.blood`) uses all of it.
+
 ## Known gaps
 
 - Icon names are SF Symbols, which only macOS has. Other systems need a mapping.
@@ -120,3 +165,5 @@ differ in shape. A value that isn't finite is missing.
   label that is pointed at. They expect to stand on `paper`, such as in a `card`.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.
+- `sang_query` redraws the window about 60 times a second while it fetches or waits to retry. It keeps every key until the app
+  ends, and has no polling on an interval, pages that load more, or undo for failed changes yet.

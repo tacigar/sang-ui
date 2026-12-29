@@ -1,0 +1,57 @@
+namespace gallery
+
+const TEAM: u64 = 10
+
+/// One turn of the window: timers that are due, then a picture.
+fn turn(o: Office, mut s: State, mut w: ui.Scene<Msg>) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(5))
+    w.input_with(mut s, .Tick { now_ns: std.perf.now_ns() }, draw, |mut st, move m, move c| act(o, mut st, move m, move c))
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn act(o: Office, mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Team(m) => { o.on(mut s.team, move m, mut cmds, std.perf.now_ns()); move cmds }
+        other => on(mut s, move other, move cmds)
+    }
+}
+
+fn press(o: Office, mut s: State, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, |mut st, move m, move c| act(o, mut st, move m, move c))
+    w.input_with(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, |mut st, move m, move c| act(o, mut st, move m, move c))
+}
+
+test "a click fetches a person, and saving changes the title on the server" {
+    let o = Office.new()
+    let s = State { page: TEAM }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let read = fork { o.reads.work({ id => o.read(id) }) }
+            let write = fork { o.writes.work({ change => o.write(change.0, change.1) }) }
+            let w = ui.Scene.open<Msg>(64, W, H)
+            turn(o, mut s, mut w)
+            let cols = ui.key("root").child("app").child("main").child("page:${TEAM}").child("cols")
+            press(o, mut s, mut w, cols.child("members").child("member:1").child("action"))
+            assert s.team.titles.status(1) == .Loading
+            let turns: u64 = 0
+            while s.team.titles.status(1) == .Loading && turns < 1000 { turn(o, mut s, mut w); turns += 1 }
+            assert title_of(s.team, 1) == "Designer" && s.team.draft == "Designer"
+
+            s.team.draft = "Lead designer"
+            turn(o, mut s, mut w)
+            press(o, mut s, mut w, cols.child("member").child("actions").child("save").child("action"))
+            assert s.team.save.running
+            turns = 0
+            while s.team.save.running && turns < 1000 { turn(o, mut s, mut w); turns += 1 }
+            assert title_of(s.team, 1) == "Lead designer"
+            assert o.read(1) is .Ok(title) && title == "Lead designer"
+            o.close()
+            std.tasks.Task.cancel(move read)
+            std.tasks.Task.cancel(move write)
+        }
+    }
+    o.release()
+}

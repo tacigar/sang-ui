@@ -1,12 +1,12 @@
-/// Every component of `sang` and `sang_charts` in one window.
+/// Every component of `sang` and `sang_charts` in one window, and `sang_query` at work.
 ///   blood run gallery.main
 ///   blood run gallery.main -- --snap out.png --page 1 --dark --dialog
 namespace gallery
 
 const W: f32 = 1080.0
 const H: f32 = 780.0
-const PAGES: [str; 10] = ["Buttons", "Inputs", "Pickers", "Data", "Grid", "Charts", "Lists", "Navigation", "Feedback", "Overlays"]
-const ICONS: [str; 10] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "square.grid.3x3", "chart.bar", "list.bullet", "map", "bell", "square.on.square"]
+const PAGES: [str; 11] = ["Buttons", "Inputs", "Pickers", "Data", "Grid", "Charts", "Lists", "Navigation", "Feedback", "Overlays", "Queries"]
+const ICONS: [str; 11] = ["hand.tap", "slider.horizontal.3", "calendar", "tablecells", "square.grid.3x3", "chart.bar", "list.bullet", "map", "bell", "square.on.square", "arrow.clockwise"]
 const ACCENTS: [u32; 4] = [0xc81e3au32, 0x1d5fd1u32, 0x0f766eu32, 0x7c3aedu32]
 const ACCENT_NAMES: [str; 4] = ["Blood", "Blue", "Teal", "Violet"]
 const ROLES: [str; 4] = ["Engineer", "Designer", "Product manager", "Other"]
@@ -37,7 +37,7 @@ pub enum Msg {
     View(u64), Langs(sang.PicksAct), Tags(sang.PicksAct), City(str), CityPopup(sang.Popup), CityPick(u64)
     EndPopup(sang.TimePopup), End(std.time.TimeOfDay)
     StartPopup(sang.TimePopup), Start(std.time.TimeOfDay), AlarmPopup(sang.TimePopup), Alarm(std.time.TimeOfDay)
-    DatePopup(sang.DatePopup), Date(std.time.Date), Menu(sang.Popup), MenuPick(u64)
+    DatePopup(sang.DatePopup), Date(std.time.Date), Menu(sang.Popup), MenuPick(u64), Team(TeamMsg)
 }
 
 pub struct State {
@@ -96,6 +96,7 @@ pub struct State {
     pub alarm_popup: sang.TimePopup = sang.TimePopup.starting(1080)
     pub menu: sang.Popup = sang.Popup {}
     pub picked: str = "nothing yet"
+    pub team: Team = Team {}
 }
 
 fn theme(s: State) -> sang.Theme {
@@ -553,7 +554,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         6 => lists(s, t, mut v)
                         7 => navigation(s, t, mut v)
                         8 => feedback(s, t, mut v)
-                        _ => overlays(s, t, mut v)
+                        9 => overlays(s, t, mut v)
+                        _ => team(s.team, t, mut v)
                     }
                 }
             }
@@ -639,6 +641,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .MenuPick(i) => { s.picked = "entry ${i + 1}"; s.menu = sang.Popup {} }
         .Point(chart, i) => s.points[chart] = i
         .Spot(x) => s.spot = x
+        // Needs the server: see `main`.
+        .Team(_) => {}
         .Snack(x) => {
             s.snack = x
             if x { cmds.after(std.time.millis(4000), .Snack(false)) }
@@ -669,11 +673,13 @@ fn snap(s: State, path: str, hover: bool, w: f32, h: f32) -> u8 needs { ui.Windo
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         let s = State {}
         let out = ""
         let hover = false
+        let member: Option<u64> = .None
+        let wait: u64 = 0
         let (w, h) = (W, H)
         let i: u64 = 0
         while i < args.len() {
@@ -715,16 +721,45 @@ pub fn main() -> u8 {
                 if args[i] == "--width" { w = (std.num.parse_u64(args[i + 1]) ?? 1080).to_f32() }
                 if args[i] == "--height" { h = (std.num.parse_u64(args[i + 1]) ?? 780).to_f32() }
                 if args[i] == "--page" { s.page = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, PAGES.len() - 1) }
+                if args[i] == "--member" { member = .Some(std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, MEMBERS.len() - 1)) }
+                if args[i] == "--wait" { wait = std.num.parse_u64(args[i + 1]) ?? 0 }
                 if args[i] == "--accent" { s.accent = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, ACCENTS.len() - 1) }
             }
             i += 1
         }
-        if out != "" { return snap(s, out, hover, w, h) }
-        let sh = ui.Window.open(W, H, "sang", .Light, ui.SurfaceMode.Standard { min_w_pt: 860.0, min_h_pt: 520.0 })
-        if !sh.is_open() { return 2u8 }
-        defer sh.close()
-        let scene = ui.Scene.new<Msg>(W, H)
-        sh.run_with(mut scene, mut s, 16, draw, on)
-        0u8
+        let office = Office.new()
+        defer office.release()
+        let code: u8 = 0
+        scope {
+            // Two reads may run at the same time, and one write.
+            let read = fork { office.reads.work({ id => office.read(id) }) }
+            let read_too = fork { office.reads.work({ id => office.read(id) }) }
+            let write = fork { office.writes.work({ change => office.write(change.0, change.1) }) }
+            if out != "" {
+                if member is .Some(id) { office.preview(mut s.team, id, wait) }
+                code = snap(s, out, hover, w, h)
+            } else {
+                code = show(office, mut s)
+            }
+            office.close()
+            std.tasks.Task.cancel(move read)
+            std.tasks.Task.cancel(move read_too)
+            std.tasks.Task.cancel(move write)
+        }
+        code
     }
+}
+
+fn show(office: Office, mut s: State) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(W, H, "sang", .Light, ui.SurfaceMode.Standard { min_w_pt: 860.0, min_h_pt: 520.0 })
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(W, H)
+    sh.run_with(mut scene, mut s, 16, draw, { mut st, move msg, move cmds =>
+        match move msg {
+            .Team(m) => { office.on(mut st.team, move m, mut cmds, std.perf.now_ns()); move cmds }
+            other => on(mut st, move other, move cmds)
+        }
+    })
+    0u8
 }

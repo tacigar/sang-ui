@@ -1,0 +1,151 @@
+/// The page that shows `sang_query`: people who are fetched from a slow, made-up server.
+namespace gallery
+
+const MEMBERS: [str; 4] = ["Aiko", "Ben", "Chloe", "Someone who left"]
+const LEFT: u64 = 3
+
+@derive(Eq)
+pub enum TeamMsg { Pick(u64), Poll, Refresh, Title(str), Save, Saving }
+
+pub struct Team {
+    pub member: u64 = 0
+    pub draft: str = ""
+    /// Job titles by member.
+    pub titles: sang_query.Queries<u64, str, str> = new_titles()
+    pub save: sang_query.Mutation<(u64, str), str, str> = new_save()
+}
+
+fn new_titles() -> sang_query.Queries<u64, str, str> { sang_query.Queries.new<u64, str, str>(fresh: std.time.seconds(10), retries: 1) }
+
+fn new_save() -> sang_query.Mutation<(u64, str), str, str> { sang_query.Mutation<(u64, str), str, str> {} }
+
+/// The server, and the ways to it.
+pub struct Office {
+    titles: std.sync.Mutex<Vec<str>>
+    reads: sang_query.Link<u64, str, str>
+    writes: sang_query.Link<(u64, str), str, str>
+}
+
+fn Office.new() -> Office {
+    Office {
+        titles: std.sync.Mutex.new<Vec<str>>(["Engineer", "Designer", "Product manager"])
+        reads: sang_query.Link.new<u64, str, str>()
+        writes: sang_query.Link.new<(u64, str), str, str>()
+    }
+}
+
+fn Office.release(move o: Office) {
+    let Office { titles, reads, writes } = move o
+    let _ = std.sync.Mutex.into_inner(move titles)
+    reads.release()
+    writes.release()
+}
+
+/// Waits like a slow network. Gives whether the wait was cut short.
+fn lag(ms: i64) -> bool needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(ms))?; false } catch { _ => true }
+}
+
+fn Office.read(o: Office, id: u64) -> std.Result<str, str> needs { std.tasks.Tasks } {
+    if lag(900) || id == LEFT { return .Err("The server doesn't know this person.") }
+    .Ok(o.titles.with { mut all => all[id].clone() })
+}
+
+fn Office.write(o: Office, id: u64, title: str) -> std.Result<str, str> needs { std.tasks.Tasks } {
+    if lag(900) || title == "" { return .Err("A title can't be empty.") }
+    o.titles.with { mut all => all[id] = title.clone() }
+    .Ok(title.clone())
+}
+
+/// Lets the workers go.
+fn Office.close(o: Office) {
+    o.reads.close()
+    o.writes.close()
+}
+
+fn Office.on(o: Office, mut s: Team, move msg: TeamMsg, mut cmds: ui.Cmds<Msg>, now: u64) {
+    match move msg {
+        .Pick(id) => {
+            s.member = id
+            s.draft = title_of(s, id)
+            o.want(mut s, mut cmds, now)
+        }
+        .Refresh => {
+            s.titles.invalidate(s.member)
+            o.want(mut s, mut cmds, now)
+        }
+        .Poll => {
+            let blank = title_of(s, s.member) == ""
+            if s.titles.collect(o.reads, now) { cmds.after(sang_query.POLL, .Team(.Poll)) }
+            if blank { s.draft = title_of(s, s.member) }
+        }
+        .Title(x) => s.draft = move x
+        .Save => {
+            if s.save.send(o.writes, (s.member, s.draft.clone())) { cmds.after(sang_query.POLL, .Team(.Saving)) }
+        }
+        .Saving => match s.save.collect(o.writes) {
+            .Running => cmds.after(sang_query.POLL, .Team(.Saving))
+            .Saved => {
+                if s.save.input is .Some(sent) && s.save.data is .Some(title) { s.titles.put(sent.0, title.clone(), now) }
+            }
+            .Idle | .Failed => {}
+        }
+    }
+}
+
+fn Office.want(o: Office, mut s: Team, mut cmds: ui.Cmds<Msg>, now: u64) {
+    if s.titles.want(o.reads, s.member, now) { cmds.after(sang_query.POLL, .Team(.Poll)) }
+}
+
+/// Picks `id` and gives the server `wait` milliseconds, for a picture.
+fn Office.preview(o: Office, mut s: Team, id: u64, wait: u64) needs { std.sys.Clock } {
+    let cmds = ui.Cmds.new<Msg>()
+    o.on(mut s, .Pick(id), mut cmds, std.perf.now_ns())
+    let until = std.perf.now_ns() + wait * 1_000_000
+    while std.perf.now_ns() < until {
+        std.sys.Clock.sleep(sang_query.POLL)
+        o.on(mut s, .Poll, mut cmds, std.perf.now_ns())
+    }
+}
+
+fn title_of(s: Team, id: u64) -> str {
+    if s.titles.get(id) is .Some(e) { if e.data is .Some(title) { return title.clone() } }
+    ""
+}
+
+fn team(s: Team, t: sang.Theme, mut v: ui.View<Msg>) {
+    v.row("cols", ui.Box { gap: 16.0 }) { mut v =>
+        sang.paper(mut v, t, "members", .{ w: .Fixed { pt: 230.0 }, pad: 10.0, gap: 2.0 }) { mut v =>
+            for i in 0..MEMBERS.len() {
+                sang.nav_item(mut v, t, "member:${i}", MEMBERS[i], "person.crop.circle", i == s.member && !(s.titles.status(i) is .Idle), .Team(.Pick(i)))
+            }
+        }
+        sang.card(mut v, t, "member", MEMBERS[s.member], "From a server that takes 0.9 seconds to answer", .{ gap: 16.0 }) { mut v =>
+            match s.titles.status(s.member) {
+                .Idle => sang.text(mut v, t, "idle", "Choose someone from the list.", ink: .Muted)
+                .Loading => {
+                    sang.skeleton(mut v, t, "a", .Fixed { pt: 60.0 }, 12.0)
+                    sang.skeleton(mut v, t, "b", .Fill, 38.0)
+                    sang.skeleton(mut v, t, "c", .Fixed { pt: 160.0 }, 36.0)
+                }
+                .Failed => {
+                    let why = ""
+                    if s.titles.get(s.member) is .Some(e) { if e.error is .Some(x) { why = x.clone() } }
+                    sang.alert(mut v, t, "error", .Error, "Couldn't load this person", why)
+                    v.row("actions", ui.Box {}) { mut v => sang.button(mut v, t, "again", "Try again", .Team(.Refresh), variant: .Outlined) }
+                }
+                .Ready => {
+                    let fetching = if s.titles.get(s.member) is .Some(e) { e.fetching } else { false }
+                    let mine = s.save.input is .Some(sent) && sent.0 == s.member
+                    let wrong = if mine && s.save.error is .Some(x) { x.clone() } else { "" }
+                    sang.text_field(mut v, t, "title", "Job title", s.draft, |move x| .Team(.Title(move x)), error: wrong)
+                    v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
+                        sang.button(mut v, t, "save", "Save", .Team(.Save), loading: mine && s.save.running)
+                        sang.button(mut v, t, "refresh", "Refresh", .Team(.Refresh), variant: .Outlined, loading: fetching)
+                    }
+                    sang.text(mut v, t, "saved", "On the server: ${title_of(s, s.member)}", variant: .Caption, ink: .Muted)
+                }
+            }
+        }
+    }
+}
