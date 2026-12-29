@@ -272,7 +272,7 @@ const ORDER_COLS: [sang.GridColumn; 6] = [
     sang.GridColumn { title: "Order", width: 90.0 }
     sang.GridColumn { title: "Customer", width: 170.0 }
     sang.GridColumn { title: "City", width: 140.0 }
-    sang.GridColumn { title: "Status", width: 120.0 }
+    sang.GridColumn { title: "Status", width: 120.0, choices: true }
     sang.GridColumn { title: "Total", width: 120.0, number: true }
     sang.GridColumn { title: "Date", width: 120.0 }
 ]
@@ -293,10 +293,12 @@ fn order_text(row: u64, col: u64) -> str {
     }
 }
 
-fn new_orders() -> sang.Grid { sang.Grid.new(ORDER_COLS, ORDERS, order_text, 832.0, 470.0) }
+fn new_orders() -> sang.Grid { sang.Grid.new(ORDER_COLS, ORDERS, order_text) }
 
 fn grid(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
-    sang.data_grid(mut v, t, "orders", ORDER_COLS, s.orders, order_text, |mut v, row, col| {
+    // The window without the bar, the sidebar, the title and the space around the page.
+    let size = ui.Size { w: v.width() - 248.0, h: v.height() - 150.0 }
+    sang.data_grid(mut v, t, "orders", ORDER_COLS, s.orders, size, order_text, |mut v, row, col| {
         if col != 3 { return false }
         let k = made_up(row, 3, 4)
         sang.chip(mut v, t, "status", STATUSES[k], tone: STATUS_TONES[k])
@@ -538,11 +540,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 }
 
 /// Draws one frame without a window and saves it as a PNG.
-fn snap(s: State, path: str, hover: bool) -> u8 needs { ui.WindowHost } {
-    let sh = ui.Window.open(W, H, "sang", if s.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
+fn snap(s: State, path: str, hover: bool, w: f32, h: f32) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(w, h, "sang", if s.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
-    let scene = ui.Scene.new<Msg>(W, H)
+    let scene = ui.Scene.new<Msg>(w, h)
     // The later steps let fades and springs that start on the first one settle.
     for i in 0..3u64 {
         scene.input_with(mut s.clone(), .Tick { now_ns: (i + 1) * 2_000_000_000 }, draw, on)
@@ -564,6 +566,7 @@ pub fn main() -> u8 {
         let s = State {}
         let out = ""
         let hover = false
+        let (w, h) = (W, H)
         let i: u64 = 0
         while i < args.len() {
             if args[i] == "--hover" { hover = true }
@@ -585,6 +588,7 @@ pub fn main() -> u8 {
                 s.orders.filters[4] = "100..1500"
                 s.orders.refresh(ORDER_COLS, ORDERS, order_text)
             }
+            if args[i] == "--status" { s.orders.ticked[3] = ["Paid", "Sent"]; s.orders.panel = .Column(3); s.orders.refresh(ORDER_COLS, ORDERS, order_text) }
             if args[i] == "--no-orders" { s.orders.search = "nobody"; s.orders.refresh(ORDER_COLS, ORDERS, order_text) }
             if args[i] == "--columns" { s.orders.panel = .Columns; s.orders.dense = true }
             if args[i] == "--skills" { s.skills_open = true }
@@ -599,12 +603,14 @@ pub fn main() -> u8 {
             if args[i] == "--date" { s.date = .Some(TODAY); s.date_popup.open = true }
             if i + 1 < args.len() {
                 if args[i] == "--snap" { out = args[i + 1].clone() }
+                if args[i] == "--width" { w = (std.num.parse_u64(args[i + 1]) ?? 1080).to_f32() }
+                if args[i] == "--height" { h = (std.num.parse_u64(args[i + 1]) ?? 780).to_f32() }
                 if args[i] == "--page" { s.page = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, PAGES.len() - 1) }
                 if args[i] == "--accent" { s.accent = std.num.min<u64>(std.num.parse_u64(args[i + 1]) ?? 0, ACCENTS.len() - 1) }
             }
             i += 1
         }
-        if out != "" { return snap(s, out, hover) }
+        if out != "" { return snap(s, out, hover, w, h) }
         let sh = ui.Window.open(W, H, "sang", .Light, ui.SurfaceMode.Standard { min_w_pt: 860.0, min_h_pt: 520.0 })
         if !sh.is_open() { return 2u8 }
         defer sh.close()

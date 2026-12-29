@@ -88,7 +88,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 - `ui` has no tree role, so screen readers hear a `tree` as buttons that are open or closed, without their level.
 - `tree` draws every open entry. Entries can't be dragged or renamed.
 - `table` and `data_table` draw every row and hold only text. Use `data_grid` for long data.
-- `data_grid` has a fixed size, which your app sets on its `Grid`. Its columns always share that width: there is no scrolling
+- `data_grid` needs its size: `ui` doesn't tell it how much room there is, so work it out from `v.width()` and `v.height()`. Its columns always share that width: there is no scrolling
   sideways yet. All rows have the same height, cells can't be edited in place, and the selection goes by row number.
 - If your own component takes a `body` and calls it inside `v.col(...) { ... }`, the borrow checker may refuse it
   (`view_escapes`). Use `open_col` and `end`, as `card` in `surface.blood` does.

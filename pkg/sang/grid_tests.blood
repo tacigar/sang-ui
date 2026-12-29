@@ -14,12 +14,12 @@ fn text(r: u64, c: u64) -> str {
     if c == 0 { NAMES[r].clone() } else if c == 1 { AMOUNTS[r].clone() } else { "n" }
 }
 
-struct App { g: sang.Grid, rows: u64 }
+struct App { g: sang.Grid, rows: u64, w: f32 = 600.0, h: f32 = 361.0 }
 
-fn app(rows: u64) -> App { App { g: sang.Grid.new(COLS, rows, text, 600.0, 220.0), rows } }
+fn app(rows: u64) -> App { App { g: sang.Grid.new(COLS, rows, text), rows } }
 
 fn draw(s: App, mut v: ui.View<Msg>) {
-    sang.data_grid(mut v, sang.Theme.light(), "it", COLS, s.g, text, |mut v, r, c| {
+    sang.data_grid(mut v, sang.Theme.light(), "it", COLS, s.g, ui.Size { w: s.w, h: s.h }, text, |mut v, r, c| {
         if c != 2 || r != 0 { return false }
         v.text("own", "drawn", ui.StyleId.none())
         true
@@ -121,7 +121,7 @@ test "only rows in sight are drawn, and the wheel moves them" {
     let .Some(after) = w.rect_of(row(3)) else { assert false; return }
     assert (before.y - after.y - 100.0).abs() < 0.01
 
-    act(mut s, .ScrollBy(1.0e9))
+    act(mut s, .ScrollTo(1.0e9))
     frame(mut s, mut w)
     let .Some(last) = w.rect_of(row(9_999)) else { assert false; return }
     let .Some(body) = w.rect_of(ui.key("it").child("body")) else { assert false; return }
@@ -150,7 +150,7 @@ test "keys scroll while the rows have the focus" {
 
 test "losing rows can't leave the grid scrolled past them" {
     let s = app(1000)
-    act(mut s, .ScrollBy(20_000.0))
+    act(mut s, .ScrollTo(20_000.0))
     s.rows = 10
     s.g.refresh(COLS, 10, text)
     let w = open(mut s)
@@ -239,4 +239,86 @@ test "refresh after rows go away drops their selection" {
     act(mut s, .Pick(.One(19)))
     s.g.refresh(COLS, 5, text)
     assert s.g.picks() == 0 && s.g.shown.len() == 5
+}
+
+/// The lower end of the grid inside its border. The scene stretches the grid itself, as its outermost node.
+fn bottom(w: ui.Scene<Msg>) -> f32 {
+    let .Some(r) = w.rect_of(ui.key("it").child("status")) else { return 0.0 }
+    r.y + r.h
+}
+
+test "the grid fills the size it is given, and gives a larger one to its rows and columns" {
+    let s = app(1000)
+    let w = open(mut s)
+    let a = bottom(w)
+    let .Some(name) = w.rect_of(head(0)) else { assert false; return }
+    assert (a - 360.0).abs() < 0.1
+    act(mut s, .ScrollTo(1.0e9))
+    s.w = 690.0
+    s.h = 600.0
+    frame(mut s, mut w)
+    let b = bottom(w)
+    let .Some(wider) = w.rect_of(head(0)) else { assert false; return }
+    assert (b - 599.0).abs() < 0.1 && (wider.w - name.w - 30.0).abs() < 0.1
+    // Still at the end, with no gap under the last row.
+    let .Some(last) = w.rect_of(row(999)) else { assert false; return }
+    let .Some(body) = w.rect_of(ui.key("it").child("body")) else { assert false; return }
+    assert (last.y + last.h - body.y - body.h).abs() < 1.5
+}
+
+const TICKS: [sang.GridColumn; 2] = [sang.GridColumn { title: "Status", choices: true }, sang.GridColumn { title: "Name" }]
+const STATUS: [str; 6] = ["Sent", "Paid", "Sent", "", "paid later", "Paid"]
+fn status(r: u64, c: u64) -> str { if c == 0 { STATUS[r].clone() } else { "row ${r}" } }
+
+test "ticked values are alternatives, match whole values, and work with the search" {
+    let g = sang.Grid.new(TICKS, 6, status)
+    assert g.options[0] == ["", "Paid", "paid later", "Sent"]
+    let cmds = ui.Cmds.new<Msg>()
+    g.apply(.Tick { col: 0, value: "Paid" }, TICKS, 6, status, mut cmds)
+    assert g.shown == [1u64, 5]
+    g.apply(.Tick { col: 0, value: "" }, TICKS, 6, status, mut cmds)
+    assert g.shown == [1u64, 3, 5] && g.filter_text(TICKS[0], 0) == "Paid, (blank)"
+    g.apply(.Search("row 5"), TICKS, 6, status, mut cmds)
+    assert g.shown == [5u64]
+    g.apply(.Search(""), TICKS, 6, status, mut cmds)
+    g.apply(.Tick { col: 0, value: "Paid" }, TICKS, 6, status, mut cmds)
+    assert g.shown == [3u64]
+    g.apply(.Filter { col: 0, text: "" }, TICKS, 6, status, mut cmds)
+    assert g.shown.len() == 6 && g.filter_text(TICKS[0], 0) == ""
+}
+
+fn draw_ticks(g: sang.Grid, mut v: ui.View<Msg>) {
+    sang.data_grid(mut v, sang.Theme.light(), "it", TICKS, g, ui.Size { w: 600.0, h: 500.0 }, status, |_, _, _| false, |move a| .Grid(move a))
+}
+
+fn on_ticks(mut g: sang.Grid, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Grid(a) => g.apply(move a, TICKS, 6, status, mut cmds) }
+    move cmds
+}
+
+test "a click in the menu ticks a value, and the menu stays open" {
+    let g = sang.Grid.new(TICKS, 6, status)
+    let w = ui.Scene.open<Msg>(512, 700.0, 700.0)
+    let first = head(0).child("popup").child("panel").child("choices").index(0).child("item").child("action")
+    let ids: [ui.Id; 2] = [head(0).child("top").child("menu").child("action"), head(0).child("popup").child("panel").child("choices").index(3).child("item").child("action")]
+    for id in ids {
+        w.input_with(mut g, .Tick { now_ns: w.now_ns + 2_000_000_000 }, draw_ticks, on_ticks)
+        w.invalidate()
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(g, mut sh, ui.OutlineText {}, draw_ticks)
+        if id == ids[1] { assert w.eph.focus == first }
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        w.input_with(mut g, .Down { x: r.x + 14.0, y: r.y + 10.0 }, draw_ticks, on_ticks)
+        w.input_with(mut g, .Up { x: r.x + 14.0, y: r.y + 10.0 }, draw_ticks, on_ticks)
+    }
+    assert g.shown == [0u64, 2] && g.panel == .Column(0)
+}
+
+test "the menu of a column near the right end stays inside the grid" {
+    let s = app(20)
+    let w = open(mut s)
+    act(mut s, .Panel { panel: .Column(2), focus: ui.Id.none() })
+    frame(mut s, mut w)
+    let .Some(r) = w.rect_of(head(2).child("popup").child("panel")) else { assert false; return }
+    assert r.x > 300.0 && r.x + r.w <= 600.0
 }
