@@ -322,3 +322,25 @@ test "the menu of a column near the right end stays inside the grid" {
     let .Some(r) = w.rect_of(head(2).child("popup").child("panel")) else { assert false; return }
     assert r.x > 300.0 && r.x + r.w <= 600.0
 }
+
+test "in_sight gives the rows that are drawn, as the grid scrolls, sorts and grows" {
+    let s = app(1000)
+    let w = open(mut s)
+    let small = ui.Size { w: s.w, h: s.h }
+    let rows = s.g.in_sight(small)
+    assert rows[0] == 0 && rows.len() < 10
+    act(mut s, .ScrollTo(44.0 * 500.0))
+    frame(mut s, mut w)
+    rows = s.g.in_sight(small)
+    assert rows[0] == 498
+    for r in 490..515u64 {
+        let listed = false
+        for i in 0..rows.len() { if rows[i] == r { listed = true } }
+        assert listed == (w.rect_of(row(r)) is .Some(_))
+    }
+    assert s.g.in_sight(ui.Size { w: s.w, h: s.h + 440.0 }).len() == rows.len() + 10
+    act(mut s, .Order(.Some(sang.Sort { col: 1, descending: true })))
+    assert s.g.in_sight(small)[0] == 1
+    act(mut s, .Search("nothing has this"))
+    assert s.g.in_sight(small).len() == 0
+}

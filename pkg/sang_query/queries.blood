@@ -29,6 +29,8 @@ pub struct Entry<K, V, E> {
     priv retry_at: Option<u64> = .None,
     /// The data changed after the current fetch began.
     priv outdated: bool = false,
+    /// All retries failed, and nobody has asked again since.
+    priv gave_up: bool = false,
 }
 
 /// The entries of one kind of data. Keep it in the state of the app, and only touch it in `on`.
@@ -94,9 +96,40 @@ pub fn Queries.want<K: std.Eq + std.Clone + std.Portable, V: std.Portable, E: st
     if q.entries[i].fetching || now_ns < q.entries[i].fresh_until { return false }
     q.entries[i].fetching = true
     q.entries[i].failures = 0
+    q.entries[i].gave_up = false
     let _ = link.jobs.try_send(key.clone())
     let start = !q.polling
     q.polling = true
+    start
+}
+
+/// Fetches those of `keys` that need it, first things first, and gives up on other fetches that no worker has begun. Use it
+/// for what is in sight, such as the rows of a grid, and call it again whenever that may have changed: it does nothing for
+/// data that is fresh, so set `fresh`. A key that failed waits for `want` or `invalidate`. Gives the same as `want`.
+pub fn Queries.want_only<K: std.Eq + std.Clone + std.Portable, V: std.Portable, E: std.Portable>(mut q: Queries<K, V, E>, link: Link<K, V, E>, keys: [K], now_ns: u64) -> bool {
+    // Both the jobs that wait for a worker and the retries that wait for their time.
+    let waiting: Vec<bool> = []
+    for i in 0..q.entries.len() { waiting.push(q.entries[i].retry_at is .Some(_)) }
+    while link.jobs.try_recv() is .Ok(key) {
+        if index_of(q, key) is .Some(i) { waiting[i] = true }
+    }
+    let start = false
+    for k in 0..keys.len() {
+        let i = index_or_new(mut q, keys[k])
+        if i < waiting.len() && waiting[i] {
+            waiting[i] = false
+            if q.entries[i].retry_at is .None { let _ = link.jobs.try_send(keys[k].clone()) }
+        } else if !q.entries[i].gave_up && q.want(link, keys[k], now_ns) {
+            start = true
+        }
+    }
+    for i in 0..waiting.len() {
+        if waiting[i] {
+            q.entries[i].fetching = false
+            q.entries[i].retry_at = .None
+            q.entries[i].outdated = false
+        }
+    }
     start
 }
 
@@ -116,6 +149,7 @@ pub fn Queries.invalidate_all<K, V, E>(mut q: Queries<K, V, E>) {
 
 priv fn age<K, V, E>(mut e: Entry<K, V, E>) {
     e.fresh_until = 0
+    e.gave_up = false
     // While it waits for a retry, nothing is on its way.
     e.outdated = e.fetching && e.retry_at is .None
 }
@@ -176,6 +210,7 @@ priv fn arrive<K: std.Clone + std.Portable, V: std.Portable, E: std.Portable>(mu
             } else {
                 q.entries[i].fetching = false
                 q.entries[i].error = .Some(move e)
+                q.entries[i].gave_up = true
             }
         }
     }

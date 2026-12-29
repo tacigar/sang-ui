@@ -274,6 +274,16 @@ fn GridView.window(s: GridView) -> ui.ListAt {
     }
 }
 
+/// The rows that `data_grid` draws at `size`, from the top: those in sight and a few around them. Fetch what is slow to get
+/// for these rows only. `ui` doesn't tell your app when
+/// the window changes size, so ask again now and then.
+pub fn Grid.in_sight(g: Grid, size: ui.Size) -> Vec<u64> {
+    let at = g.view(size).window()
+    let out: Vec<u64> = []
+    for i in at.first..at.end { out.push(g.shown[i]) }
+    move out
+}
+
 /// The scroll bar's thumb: its top and height.
 fn GridView.thumb(s: GridView) -> (f32, f32) {
     let view = s.h.to_f64()

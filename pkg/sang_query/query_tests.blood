@@ -166,6 +166,103 @@ test "a change during the wait for a retry doesn't cost another fetch" {
     assert data_of(q, 1) == "one" && idle(link)
 }
 
+/// The keys that wait for a worker, in order.
+priv fn queued(link: Link<u64, str, str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    while link.jobs.try_recv() is .Ok(key) { out.push(key) }
+    move out
+}
+
+test "want_only puts the given keys first and gives up on the rest" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries.new<u64, str, str>(fresh: std.time.nanos(100))
+    q.put(5, "five", 0)
+    assert q.want_only(link, [1, 2, 3], 0)
+    // A worker takes 1, and then 3 to 6 scroll into sight.
+    assert link.jobs.try_recv() is .Ok(first) && first == 1
+    assert !q.want_only(link, [6, 3, 4, 5], 1)
+    assert fetching(q, 1) && !fetching(q, 2) && q.status(2) == .Idle
+    assert fetching(q, 3) && fetching(q, 4) && !fetching(q, 5) && fetching(q, 6)
+    assert queued(link) == [6, 3, 4]
+}
+
+test "want_only starts the polling again after everything was given up" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries.new<u64, str, str>()
+    assert q.want_only(link, [1], 0)
+    assert !q.want_only(link, [], 1)
+    assert !q.collect(link, 2)
+    assert q.want_only(link, [1], 3)
+    assert queued(link) == [1]
+}
+
+test "want_only keeps count of retries, and leaves a key that failed alone" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries.new<u64, str, str>(retries: 1, retry_after: std.time.nanos(100))
+    let _ = q.want_only(link, [1], 0)
+    let _ = answer(link, .Err("offline"))
+    let _ = q.collect(link, 0)
+    let _ = q.want_only(link, [1], 50)
+    assert idle(link) && fetching(q, 1)
+    assert q.collect(link, 100)
+    let _ = q.want_only(link, [1], 101)
+    assert answer(link, .Err("offline")) == 1
+    assert !q.collect(link, 102)
+    assert q.status(1) == .Failed
+    assert !q.want_only(link, [1], 200) && idle(link)
+    q.invalidate(1)
+    assert q.want_only(link, [1], 201)
+    assert answer(link, .Ok("back")) == 1
+}
+
+test "want_only drops a retry that is no longer wanted" {
+    let link = Link.new<u64, str, str>()
+    defer link.release()
+    let q = Queries.new<u64, str, str>(retry_after: std.time.nanos(100))
+    let _ = q.want_only(link, [1], 0)
+    let _ = answer(link, .Err("offline"))
+    let _ = q.collect(link, 0)
+    let _ = q.want_only(link, [], 50)
+    assert !q.collect(link, 100) && idle(link)
+}
+
+test "a worker for many keys takes them together, up to its limit" {
+    let link = Link.new<u64, u64, str>()
+    let trips = std.sync.Atomic.new<u64>(0)
+    let q = Queries.new<u64, u64, str>(retries: 0)
+    let keys: Vec<u64> = []
+    for k in 0..25u64 { keys.push(k) }
+    provide { std.sys.Clock = std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let _ = q.want_only(link, keys, 0)
+            let a = fork { link.work_many(10, { some => tens(trips, some) }) }
+            let turns: u64 = 0
+            while q.collect(link, 0) && turns < 4000 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                turns += 1
+            }
+            link.close()
+            a.join_ok()
+        }
+    }
+    link.release()
+    assert trips.load(.Acquire) == 3
+    for k in 0..25u64 {
+        if k == 7 { assert q.status(k) == .Failed; continue }
+        assert q.get(k) is .Some(e) && e.data is .Some(x) && x == k * 10
+    }
+}
+
+priv fn tens(trips: std.sync.Atomic<u64>, keys: [u64]) -> Vec<std.Result<u64, str>> {
+    let _ = trips.fetch_add(1, .AcqRel)
+    let out: Vec<std.Result<u64, str>> = []
+    for i in 0..keys.len() { out.push(if keys[i] == 7 { .Err("no 7") } else { .Ok(keys[i] * 10) }) }
+    move out
+}
+
 test "a mutation runs one change at a time and reports each once" {
     let link = Link.new<u64, str, str>()
     defer link.release()

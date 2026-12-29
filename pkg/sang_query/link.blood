@@ -37,6 +37,27 @@ pub fn Link.work<K: std.Portable, V: std.Portable, E: std.Portable>(l: Link<K, V
     }
 }
 
+/// Like `work`, for servers that answer many keys at once: `fetch` gets up to `most` keys, and gives one result for each, in
+/// the same order. A key waits up to 10 ms for others to go with.
+pub fn Link.work_many<K: std.Portable, V: std.Portable, E: std.Portable>(l: Link<K, V, E>, most: u64, fetch: |[K]| -> Vec<std.Result<V, E>>) needs { std.tasks.Tasks } {
+    loop {
+        let keys: Vec<K> = []
+        keys.push(try { l.jobs.recv()? } catch { _ => return })
+        let _ = try { std.tasks.sleep(std.time.millis(10))? } catch { _ => return }
+        while keys.len() < most {
+            match l.jobs.try_recv() { .Ok(key) => keys.push(move key), .Err(_) => break }
+        }
+        let results = fetch(keys)
+        // Otherwise some keys would load for ever.
+        assert results.len() == keys.len()
+        loop {
+            let key = try { keys.pop()? } catch { _ => break }
+            let result = try { results.pop()? } catch { _ => break }
+            let _ = l.done.try_send(Done<K, V, E> { key: move key, result: move result })
+        }
+    }
+}
+
 /// Drops the fetches that nobody has begun, and lets the workers go.
 pub fn Link.close<K: std.Portable, V: std.Portable, E: std.Portable>(l: Link<K, V, E>) {
     std.sync.Channel.close(l.jobs)
