@@ -33,7 +33,7 @@ pub enum Msg {
     Page(u64), Accent(u64), Dark, Hit, Load
     ToggleSkills, Skill(u64), Seats(str), Weight(str), Notes(sang.AreaEdit), Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
     File(sang.TreeAct), Access(sang.TreeAct), Letter(u64), Folder(u64), Grid(sang.GridAct), Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
-    Dialog(bool), Point(u64, Option<u64>), Snack(bool), Drawer(bool)
+    Dialog(bool), Point(u64, Option<u64>), Spot(Option<(u64, u64)>), Snack(bool), Drawer(bool)
     View(u64), Langs(sang.PicksAct), Tags(sang.PicksAct), City(str), CityPopup(sang.Popup), CityPick(u64)
     EndPopup(sang.TimePopup), End(std.time.TimeOfDay)
     StartPopup(sang.TimePopup), Start(std.time.TimeOfDay), AlarmPopup(sang.TimePopup), Alarm(std.time.TimeOfDay)
@@ -76,7 +76,8 @@ pub struct State {
     pub picked_people: [bool; 4] = [false, true, false, false]
     pub orders: sang.Grid = new_orders()
     /// Which label each chart points at.
-    pub points: [Option<u64>; 6] = [.None, .None, .None, .None, .None, .None]
+    pub points: [Option<u64>; 8] = [.None, .None, .None, .None, .None, .None, .None, .None]
+    pub spot: Option<(u64, u64)> = .None
     pub dialog: bool = false
     pub snack: bool = false
     pub drawer: bool = false
@@ -370,6 +371,29 @@ fn charts(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
             sang_charts.area_chart(mut v, t, "chart", "Traffic", june, traffic, ui.Size { w: half - 40.0, h: 220.0 }, s.points[5], |i| .Point(5, i), suffix: " GB")
         }
     }
+    let costs = [
+        sang_charts.Slice { name: "Salaries", value: 182.0 }, sang_charts.Slice { name: "Rent", value: 64.0 }, sang_charts.Slice { name: "Marketing", value: 47.0 }
+        sang_charts.Slice { name: "Tools", value: 21.5 }, sang_charts.Slice { name: "Other", value: 14.0, color: .Some(8) }
+    ]
+    let devices = [sang_charts.Slice { name: "Phone", value: 5210.0 }, sang_charts.Slice { name: "Desktop", value: 3480.0 }, sang_charts.Slice { name: "Tablet", value: 640.0 }]
+    v.row("parts", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "costs", "Costs", "This quarter", .{ w: .Fixed { pt: half } }) { mut v =>
+            sang_charts.donut_chart(mut v, t, "chart", "Costs", costs, "Total", ui.Size { w: half - 40.0, h: if half < 380.0 { 300.0 } else { 180.0 } }, s.points[6], |i| .Point(6, i), prefix: "$", suffix: "K")
+        }
+        sang.card(mut v, t, "devices", "Devices", "Visits this week", .{ w: .Fixed { pt: half } }) { mut v =>
+            sang_charts.pie_chart(mut v, t, "chart", "Devices", devices, ui.Size { w: half - 40.0, h: if half < 380.0 { 300.0 } else { 180.0 } }, s.points[7], |i| .Point(7, i))
+        }
+    }
+    let flats: Vec<sang_charts.Points> = []
+    let areas: [str; 5] = ["Harbour", "Old town", "Station", "Hills", "Campus"]
+    for g in 0..5u64 {
+        let (a, b) = (walk(26, g + 11, 0.0, 14.0), walk(26, g + 31, 0.0, 200.0))
+        let size = 42.0 + g.to_f64() * 9.0
+        flats.push(sang_charts.Points { name: areas[g].clone(), at: [(std.f64.round(size + a[i]), std.f64.round(620.0 + size * 11.0 - g.to_f64() * 90.0 + a[i] * 9.0 + b[i])) for i in 0..26u64] })
+    }
+    sang.card(mut v, t, "flats", "Rent and size", "Flats to let", .{}) { mut v =>
+        sang_charts.scatter_chart(mut v, t, "chart", "Rent and size of flats", flats, ui.Size { w: w - 40.0, h: 320.0 }, s.spot, |i| .Spot(i), x_title: "Size", y_title: "Rent per month", x_suffix: " m²", y_prefix: "$")
+    }
     let gap = walk(12, 9, 9000.0, 3000.0)
     gap[4] = std.f64.NAN
     let visits: Vec<sang_charts.Series> = [
@@ -614,6 +638,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Menu(p) => s.menu = p
         .MenuPick(i) => { s.picked = "entry ${i + 1}"; s.menu = sang.Popup {} }
         .Point(chart, i) => s.points[chart] = i
+        .Spot(x) => s.spot = x
         .Snack(x) => {
             s.snack = x
             if x { cmds.after(std.time.millis(4000), .Snack(false)) }
@@ -653,7 +678,7 @@ pub fn main() -> u8 {
         let i: u64 = 0
         while i < args.len() {
             if args[i] == "--hover" { hover = true }
-            if args[i] == "--point" { s.points = [.Some(1), .Some(4), .Some(4), .Some(3000), .Some(3), .Some(20)] }
+            if args[i] == "--point" { s.points = [.Some(1), .Some(4), .Some(4), .Some(3000), .Some(3), .Some(20), .Some(1), .Some(0)]; s.spot = .Some((1, 5)) }
             if args[i] == "--dark" { s.dark = true }
             if args[i] == "--dialog" { s.dialog = true }
             if args[i] == "--snack" { s.snack = true }

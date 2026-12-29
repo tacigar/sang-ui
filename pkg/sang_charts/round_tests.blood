@@ -1,0 +1,139 @@
+/// Tests of the charts without labelled bands: pies, donuts and scatter charts.
+namespace sang_charts.round_tests
+
+@derive(Copy, Eq) enum Msg { Part(Option<u64>), Spot(Option<(u64, u64)>) }
+
+struct App { pie: bool, w: f32 = 440.0, h: f32 = 200.0, part: Option<u64> = .None, spot: Option<(u64, u64)> = .None }
+
+fn slices() -> Vec<sang_charts.Slice> {
+    [
+        sang_charts.Slice { name: "Half", value: 50.0 }, sang_charts.Slice { name: "Nothing", value: 0.0 }
+        sang_charts.Slice { name: "Quarter", value: 25.0 }, sang_charts.Slice { name: "Rest", value: 25.0 }
+        sang_charts.Slice { name: "Unknown", value: std.f64.NAN }
+    ]
+}
+
+fn groups() -> Vec<sang_charts.Points> {
+    [
+        sang_charts.Points { name: "A", at: [(0.0, 0.0), (10.0, 10.0), (std.f64.NAN, 5.0)] }
+        sang_charts.Points { name: "B", at: [(5.0, 5.0)], names: ["Middle"] }
+    ]
+}
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = sang.Theme.light()
+    let size = ui.Size { w: s.w, h: s.h }
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        if s.pie { sang_charts.donut_chart(mut v, t, "it", "Parts", slices(), "Total", size, s.part, |i| .Part(i)) }
+        else { sang_charts.scatter_chart(mut v, t, "it", "Points", groups(), size, s.spot, |i| .Spot(i), x_title: "X", y_title: "Y") }
+    }
+}
+
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Part(i) => s.part = i, .Spot(i) => s.spot = i }
+    move cmds
+}
+
+fn show(s: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 500.0, 500.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    move w
+}
+
+fn press(mut s: App, mut w: ui.Scene<Msg>, k: ui.KeyIn) { w.input_with(mut s, .Key { key: k, mods: ui.Mods {} }, draw, on) }
+
+test "shares leave out what isn't above zero, and small ones don't read as nothing" {
+    let p = sang_charts.shares(slices())
+    assert p == [0.5, 0.0, 0.25, 0.25, 0.0]
+    let none = [sang_charts.Slice { name: "A", value: -3.0 }]
+    assert sang_charts.shares(none) == [0.0]
+    assert sang_charts.share_text(0.1234) == "12.3%" && sang_charts.share_text(0.5) == "50%"
+    assert sang_charts.share_text(0.0002) == "<0.1%" && sang_charts.share_text(0.0) == "0%"
+}
+
+test "the pointer finds the parts of a circle clockwise from the top, and in the list" {
+    let c = sang_charts.Pie { x: 100.0, y: 100.0, r: 80.0, hole: 0.5, list_x: 200.0, list_y: 20.0, list_w: 150.0 }
+    let parts = sang_charts.shares(slices())
+    let cases: [(f32, f32, Option<u64>); 9] = [
+        (105.0, 40.0, .Some(0)), (160.0, 100.0, .Some(0)), (105.0, 160.0, .Some(0)), (95.0, 160.0, .Some(2)), (40.0, 95.0, .Some(3))
+        (100.0, 100.0, .None), (170.0, 170.0, .None), (210.0, 25.0, .Some(0)), (210.0, 20.0 + 26.0 * 5.0 + 1.0, .None)
+    ]
+    for (x, y, want) in cases { assert c.hit(parts, x, y) == want }
+}
+
+test "the circle and its list fit beside each other or below each other" {
+    for w in [440.0f32, 220.0] {
+        let s = App { pie: true, w, h: 300.0 }
+        let sc = show(s)
+        let .Some(r) = sc.rect_of(ui.key("root").child("it")) else { assert false; return }
+        for p in sc.slab.v.decl.paint_texts { assert p.x >= 0.0 && p.x + p.w <= r.w + 0.5 && p.y >= 0.0 && p.y + p.h <= r.h + 0.5 }
+        // Three parts that show, with a gap before each.
+        assert sc.slab.v.decl.strokes.len() == 6
+        // The hole takes the pointer to no part, the list to its own.
+        sc.input_with(mut s, .Move { x: r.x + r.w - 12.0, y: r.y + r.h - (if w > 300.0 { 300.0 - 26.0 * 5.0 } else { 0.0 }) * 0.5 - 5.0 }, draw, on)
+        assert s.part == .Some(4)
+    }
+}
+
+test "arrow keys go through the parts" {
+    let s = App { pie: true }
+    let w = show(s)
+    press(mut s, mut w, .Tab)
+    for (k, want) in [(ui.KeyIn.Down, 0u64), (.Right, 1), (.Down, 2), (.Up, 1), (.End, 4), (.Down, 4)] {
+        press(mut s, mut w, k)
+        assert s.part == .Some(want)
+    }
+    press(mut s, mut w, .Escape)
+    assert s.part is .None
+}
+
+test "the pointer takes the nearest point within reach" {
+    let s = App { pie: false, h: 300.0 }
+    let w = show(s)
+    let id = ui.key("root").child("it").child("plot")
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    // B is the only orange circle: a ring is below it.
+    let at = ui.Rect.zero()
+    for p in w.slab.v.decl.paints { if p.mark.fill == sang_charts.series_color(sang.Theme.light(), 1) && p.mark.at.w == 8.0 { at = p.mark.at } }
+    let (x, y) = (r.x + at.x + 4.0, r.y + at.y + 4.0)
+    w.input_with(mut s, .Move { x: x + 15.0, y: y + 10.0 }, draw, on)
+    assert s.spot == .Some((1, 0))
+    w.input_with(mut s, .Move { x: x + 24.0, y: y + 24.0 }, draw, on)
+    assert s.spot is .None
+    assert at.x > 0.0
+}
+
+test "arrow keys go through the points from left to right, whatever their group" {
+    let s = App { pie: false, h: 300.0 }
+    let w = show(s)
+    press(mut s, mut w, .Tab)
+    for (k, want) in [(ui.KeyIn.Right, (0u64, 0u64)), (.Right, (1, 0)), (.Right, (0, 1)), (.Right, (0, 1)), (.Left, (1, 0)), (.Home, (0, 0)), (.Left, (0, 0)), (.End, (0, 1))] {
+        press(mut s, mut w, k)
+        assert s.spot == .Some(want)
+    }
+}
+
+test "points that are gone or have no place are not shown" {
+    for spot in [(0u64, 2u64), (0, 9), (7, 0)] {
+        let w = show(App { pie: false, h: 300.0, spot: .Some(spot) })
+        assert w.rect_of(ui.key("root").child("it").child("plot").child("tip")) is .None
+    }
+}
+
+test "colours that can be confused have different shapes" {
+    // By the checker's results for all pairs, in both themes.
+    for group in [[0u64, 1, 2], [3, 4, 3], [5, 6, 5]] {
+        for i in group { assert sang_charts.Shape.of(i) == sang_charts.Shape.of(group[0]) }
+    }
+    assert sang_charts.Shape.of(2) != sang_charts.Shape.of(3) && sang_charts.Shape.of(4) != sang_charts.Shape.of(5) && sang_charts.Shape.of(6) != sang_charts.Shape.of(7)
+}
+
+test "of several points within reach, the nearest counts, and the upper one of two at the same place" {
+    let a: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: 10.0, y: 10.0 }, ui.canvas.Pt { x: 20.0, y: 10.0 }]
+    let b: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: 10.0, y: 10.0 }]
+    let spots: Vec<Vec<ui.canvas.Pt>> = [move a, move b]
+    assert sang_charts.nearest_spot(spots, 18.0, 10.0) == .Some((0, 1))
+    assert sang_charts.nearest_spot(spots, 11.0, 10.0) == .Some((1, 0))
+    assert sang_charts.nearest_spot(spots, 60.0, 10.0) is .None
+}

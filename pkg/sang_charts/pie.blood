@@ -1,0 +1,170 @@
+/// Pie and donut charts.
+namespace sang_charts
+
+/// A part of a whole. One that isn't above zero has no place in the circle, but stays in the list.
+pub struct Slice {
+    pub name: str
+    pub value: f64
+    /// Which of the eight colours it has. By default, its place among the slices.
+    pub color: Option<u64> = .None
+}
+
+const PIE_ROW: f32 = 26.0
+/// How much of a donut's radius is its hole.
+const HOLE: f32 = 0.64
+
+/// A circle in parts, with a list of their names, values and shares: beside it, or below it where `size` is narrow. For a few
+/// parts of one whole. Values that are close to each other are easier to compare in a `bar_chart`. `at` and `point` are
+/// as in `bar_chart`; the pointer chooses a part in the circle or in the list. `prefix` and `suffix` go around the values.
+pub fn pie_chart<Msg>(
+    mut v: ui.View<Msg>, t: sang.Theme, key: str, label: str, slices: [Slice], size: ui.Size
+    at: Option<u64>, point: |Option<u64>| -> Msg, p: ChartProps = ChartProps {},
+) { round(mut v, t, key, label, slices, size, at, point, .None, p) }
+
+/// A `pie_chart` with a hole that shows the total above `caption`, or the part that is pointed at.
+pub fn donut_chart<Msg>(
+    mut v: ui.View<Msg>, t: sang.Theme, key: str, label: str, slices: [Slice], caption: str, size: ui.Size
+    at: Option<u64>, point: |Option<u64>| -> Msg, p: ChartProps = ChartProps {},
+) { round(mut v, t, key, label, slices, size, at, point, .Some(caption.clone()), p) }
+
+/// Where the circle and the list are.
+@derive(Copy)
+struct Pie { x: f32, y: f32, r: f32, hole: f32, list_x: f32, list_y: f32, list_w: f32 }
+
+/// Each part's share of the whole, from 0 to 1.
+fn shares(slices: [Slice]) -> Vec<f64> {
+    let sum: f64 = 0.0
+    for s in slices { sum += part_of(s) }
+    [if sum > 0.0 { part_of(s) / sum } else { 0.0 } for s in slices]
+}
+
+fn part_of(s: Slice) -> f64 { if std.f64.is_finite(s.value) && s.value > 0.0 { s.value } else { 0.0 } }
+
+fn share_text(x: f64) -> str { if x > 0.0 && x < 0.001 { "<0.1%" } else { "${value_text(std.f64.round(x * 1000.0) / 10.0)}%" } }
+
+/// The part at a place, in the circle or in the list.
+fn Pie.hit(c: Pie, parts: Vec<f64>, x: f32, y: f32) -> Option<u64> {
+    if x >= c.list_x && x <= c.list_x + c.list_w && y >= c.list_y {
+        let i = ((y - c.list_y) / PIE_ROW).to_u64()
+        return if i < parts.len() { .Some(i) } else { .None }
+    }
+    let (dx, dy) = (x - c.x, y - c.y)
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    if far > c.r || far < c.r * c.hole { return .None }
+    // Clockwise from the top.
+    let turn = std.f32.atan2(dx, -dy) / std.f32.TAU
+    let to = (if turn < 0.0 { turn + 1.0 } else { turn }).to_f64()
+    let sum: f64 = 0.0
+    for i in 0..parts.len() {
+        sum += parts[i]
+        if parts[i] > 0.0 && to < sum { return .Some(i) }
+    }
+    .None
+}
+
+fn round<Msg>(
+    mut v: ui.View<Msg>, t: sang.Theme, key: str, label: str, slices: [Slice], size: ui.Size
+    at: Option<u64>, point: |Option<u64>| -> Msg, caption: Option<str>, p: ChartProps,
+) {
+    let n = slices.len()
+    let parts = shares(slices)
+    let font = sang.theme_font(t, 13.0, ui.FACE_REGULAR, .Left)
+    let strong = sang.theme_font(t, 13.0, ui.FACE_SEMIBOLD, .Right)
+    let right = sang.theme_font(t, 13.0, ui.FACE_REGULAR, .Right)
+    let line = 13.0 * t.font_scale * 1.3
+    let values = [shown(if std.f64.is_finite(s.value) { .Some(s.value) } else { .None }, p) for s in slices]
+    let (names_w, values_w, shares_w): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..n {
+        names_w = std.num.max<f32>(names_w, v.measure_text(slices[i].name, font) + 1.0)
+        values_w = std.num.max<f32>(values_w, v.measure_text(values[i], strong) + 1.0)
+        shares_w = std.num.max<f32>(shares_w, v.measure_text(share_text(parts[i]), right) + 1.0)
+    }
+    let need = 8.0 + 18.0 + names_w + 20.0 + values_w + 14.0 + shares_w + 8.0
+    let list_h = PIE_ROW * n.to_f32()
+    let hole: f32 = if caption is .Some { HOLE } else { 0.0 }
+    let c = if size.w - need - 24.0 >= std.num.min<f32>(size.h, 120.0) {
+        let d = std.num.min<f32>(size.h, size.w - need - 24.0)
+        // The list may be a little wider than it needs, but not so wide that the numbers stand far from the names.
+        Pie { x: d * 0.5, y: size.h * 0.5, r: d * 0.5, hole, list_x: d + 24.0, list_y: std.num.max<f32>((size.h - list_h) * 0.5, 0.0), list_w: std.num.min<f32>(size.w - d - 24.0, need + 60.0) }
+    } else {
+        let d = std.num.max<f32>(std.num.min<f32>(size.w, size.h - list_h - 12.0), 1.0)
+        Pie { x: size.w * 0.5, y: d * 0.5, r: d * 0.5, hole, list_x: 0.0, list_y: d + 12.0, list_w: size.w }
+    }
+
+    let style = ring(mut v, key)
+    let body = v.open_stack(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style })
+    for i in 0..n {
+        let y = c.list_y + PIE_ROW * i.to_f32()
+        if at == .Some(i) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.list_x, y, c.list_w, PIE_ROW), fill: sang.tint(t, 0.06), radius: 4.0 }) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.list_x + 8.0, y + PIE_ROW * 0.5 - 5.0, 10.0, 10.0), fill: series_color(t, slices[i].color ?? i), radius: 3.0 })
+        let ty = y + (PIE_ROW - line) * 0.5
+        let end = c.list_x + c.list_w - 8.0
+        let _ = v.paint_text(slices[i].name, ui.PaintText { at: ui.Rect.new(c.list_x + 26.0, ty, names_w, line), font, color: t.palette.text })
+        let _ = v.paint_text(values[i], ui.PaintText { at: ui.Rect.new(end - shares_w - 14.0 - values_w, ty, values_w, line), font: strong, color: t.palette.text })
+        let _ = v.paint_text(share_text(parts[i]), ui.PaintText { at: ui.Rect.new(end - shares_w, ty, shares_w, line), font: right, color: t.palette.muted })
+    }
+    v.canvas("circle", size) { mut g, _ =>
+        // A thick arc from the hole to the edge.
+        let width = c.r * (1.0 - c.hole)
+        let middle = ui.canvas.Pt { x: c.x, y: c.y }
+        let ends: Vec<f32> = []
+        let sum: f64 = 0.0
+        for i in 0..n {
+            if parts[i] <= 0.0 { continue }
+            let ink = series_color(t, slices[i].color ?? i)
+            // The others step back from the part that is pointed at.
+            let ink = if at is .Some(a) && a < n && a != i { ui.Color.over_srgb(t.palette.paper, ink, 0.35) } else { ink }
+            let from = turn(sum)
+            sum += parts[i]
+            g.arc(middle, c.r - width * 0.5, from, turn(sum), ui.canvas.StrokeStyle { width, ink })
+            ends.push(from)
+        }
+        if ends.len() < 2 { return }
+        for a in ends {
+            let (dx, dy) = (std.f32.cos(a), std.f32.sin(a))
+            let (r0, r1) = (c.r * c.hole - 1.0, c.r + 1.0)
+            g.line(ui.canvas.Pt { x: c.x + dx * r0, y: c.y + dy * r0 }, ui.canvas.Pt { x: c.x + dx * r1, y: c.y + dy * r1 }, ui.canvas.StrokeStyle { width: 2.0, ink: t.palette.paper })
+        }
+    }
+    v.decorative()
+    if caption is .Some(name) {
+        let total: f64 = 0.0
+        for s in slices { total += part_of(s) }
+        let (big, small) = if at is .Some(i) && i < n { (values[i].clone(), slices[i].name.clone()) } else { (shown(.Some(total), p), name.clone()) }
+        middle(mut v, t, c, big, small)
+    }
+    v.end(move body)
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let to: Option<u64> = match e.kind {
+            .Move => c.hit(parts, e.x, e.y)
+            .Leave => .None
+            .Blur => .None
+            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { step_key(n, at, if k == .Down { .Right } else if k == .Up { .Left } else { k }) } else { at }
+            _ => at
+        }
+        if to == at { .Pass } else { .Send(point(to)) }
+    })
+    let text = label.clone()
+    for i in 0..n { if at is .None || at == .Some(i) { text = "${text}. ${slices[i].name}: ${values[i]}, ${share_text(parts[i])}" } }
+    v.describe_image(text)
+}
+
+/// The angle after `share` of a turn, clockwise from the top.
+fn turn(share: f64) -> f32 { (share.to_f32() - 0.25) * std.f32.TAU }
+
+/// Two lines in the hole, as far as they fit.
+fn middle<Msg>(mut v: ui.View<Msg>, t: sang.Theme, c: Pie, big: str, small: str) {
+    let room = c.r * c.hole * 1.7
+    // Smaller numbers for a small hole.
+    let pt = std.num.clamp<f32>(c.r * c.hole * 0.42, 12.0, 28.0)
+    let (h, sub) = (pt * t.font_scale * 1.25, 12.0 * t.font_scale * 1.3)
+    let font = sang.theme_font(t, pt, ui.FACE_SEMIBOLD, .Center)
+    let below = sang.theme_font(t, 12.0, ui.FACE_REGULAR, .Center)
+    v.stack("middle", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        let two = small != "" && v.measure_text(small, below) <= room && h + sub <= room
+        let top = c.y - (if two { h + sub } else { h }) * 0.5
+        if v.measure_text(big, font) <= room { let _ = v.paint_text(big, ui.PaintText { at: ui.Rect.new(c.x - room * 0.5, top, room, h), font, color: t.palette.text }) }
+        if two { let _ = v.paint_text(small, ui.PaintText { at: ui.Rect.new(c.x - room * 0.5, top + h, room, sub), font: below, color: t.palette.muted }) }
+    }
+}

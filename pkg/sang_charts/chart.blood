@@ -100,13 +100,18 @@ const LINE_GAP: f32 = 40.0
 /// The names of the series beside their colours, on as many lines as they need. Returns its height. One series needs none:
 /// the title says what it is.
 fn legend<Msg>(mut v: ui.View<Msg>, t: sang.Theme, series: [Series], room: f32) -> f32 {
-    if series.len() < 2 { return 0.0 }
+    legend_of(mut v, t, [(series[i].name.clone(), series[i].color ?? i) for i in 0..series.len()], false, room)
+}
+
+/// The same for any names with the numbers of their colours. With `shaped` each has the shape of its points.
+fn legend_of<Msg>(mut v: ui.View<Msg>, t: sang.Theme, names: Vec<(str, u64)>, shaped: bool, room: f32) -> f32 {
+    if names.len() < 2 { return 0.0 }
     let font = sang.theme_font(t, 12.5, ui.FACE_REGULAR, .Left)
     let line = 12.5 * t.font_scale * 1.3
     let spots: Vec<(f32, f32, f32)> = []
     let (x, y): (f32, f32) = (0.0, 0.0)
-    for s in series {
-        let w = v.measure_text(s.name, font) + 1.0
+    for n in names {
+        let w = v.measure_text(n.0, font) + 1.0
         if x > 0.0 && x + 16.0 + w > room { x = 0.0; y += LEGEND_LINE }
         spots.push((x, y, w))
         x += w + 34.0
@@ -114,10 +119,12 @@ fn legend<Msg>(mut v: ui.View<Msg>, t: sang.Theme, series: [Series], room: f32) 
     let h = y + LEGEND_LINE + 8.0
     v.stack("legend", ui.Box { h: .Fixed { pt: h } }) { mut v =>
         v.decorative()
-        for i in 0..series.len() {
+        for i in 0..names.len() {
             let (x, y, w) = spots[i]
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + (LEGEND_LINE - 10.0) * 0.5, 10.0, 10.0), fill: color_of(t, series, i), radius: 3.0 })
-            let _ = v.paint_text(series[i].name, ui.PaintText { at: ui.Rect.new(x + 16.0, y + (LEGEND_LINE - line) * 0.5, w, line), font, color: t.palette.text })
+            let fill = series_color(t, names[i].1)
+            if shaped { shape(mut v, Shape.of(names[i].1), ui.canvas.Pt { x: x + 5.0, y: y + LEGEND_LINE * 0.5 }, 4.5, fill) }
+            else { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + (LEGEND_LINE - 10.0) * 0.5, 10.0, 10.0), fill, radius: 3.0 }) }
+            let _ = v.paint_text(names[i].0, ui.PaintText { at: ui.Rect.new(x + 16.0, y + (LEGEND_LINE - line) * 0.5, w, line), font, color: t.palette.text })
         }
     }
     h
@@ -200,14 +207,14 @@ fn Plot.nearest(p: Plot, x: f32) -> Option<u64> {
     .Some(std.num.min<u64>(i.to_u64(), p.n - 1))
 }
 
-/// Where a key moves to from `at`.
-fn Plot.key(p: Plot, at: Option<u64>, k: ui.KeyIn) -> Option<u64> {
-    if p.n == 0 { return at }
+/// Where a key moves to from `at`, among `n`.
+fn step_key(n: u64, at: Option<u64>, k: ui.KeyIn) -> Option<u64> {
+    if n == 0 { return at }
     match k {
-        .Right => .Some(if at is .Some(i) { std.num.min<u64>(i + 1, p.n - 1) } else { 0 })
-        .Left => .Some(if at is .Some(i) { if i > 0 { std.num.min<u64>(i, p.n) - 1 } else { 0 } } else { p.n - 1 })
+        .Right => .Some(if at is .Some(i) { std.num.min<u64>(i + 1, n - 1) } else { 0 })
+        .Left => .Some(if at is .Some(i) { if i > 0 { std.num.min<u64>(i, n) - 1 } else { 0 } } else { n - 1 })
         .Home => .Some(0)
-        .End => .Some(p.n - 1)
+        .End => .Some(n - 1)
         .Escape => .None
         _ => at
     }
@@ -223,7 +230,7 @@ fn follow<Msg>(mut v: ui.View<Msg>, plot: Plot, at: Option<u64>, point: |Option<
             .Move => plot.nearest(e.x)
             .Leave => .None
             .Blur => .None
-            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { plot.key(at, k) } else { at }
+            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { step_key(plot.n, at, k) } else { at }
             _ => at
         }
         if to == at { .Pass } else { .Send(point(to)) }

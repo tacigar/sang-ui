@@ -1,0 +1,189 @@
+/// Scatter charts.
+namespace sang_charts
+
+/// A group of points, each an x and a y. One with a value that isn't finite isn't drawn.
+pub struct Points {
+    pub name: str
+    pub at: Vec<(f64, f64)>
+    /// What each point is called, for the box with its values. Without it, the box shows the name of the group.
+    pub names: Vec<str> = []
+    /// Which of the eight colours and shapes it has. By default, its place among the groups.
+    pub color: Option<u64> = .None
+}
+
+pub struct ScatterProps {
+    /// What each axis shows.
+    pub x_title: str = ""
+    pub y_title: str = ""
+    pub x_prefix: str = ""
+    pub x_suffix: str = ""
+    pub y_prefix: str = ""
+    pub y_suffix: str = ""
+}
+
+/// Any two colours may lie side by side here, and not all pairs of the eight can be told apart by everyone. Those with the
+/// same shape can.
+@derive(Copy, Eq, Show)
+enum Shape { Circle, Square, Diamond, Triangle }
+
+fn Shape.of(color: u64) -> Shape { if color < 3 { .Circle } else if color < 5 { .Square } else if color < 7 { .Diamond } else { .Triangle } }
+
+/// Paints a shape about as large as a circle with radius `r`, on the open stack.
+fn shape<Msg>(mut v: ui.View<Msg>, s: Shape, at: ui.canvas.Pt, r: f32, ink: ui.Color) {
+    match s {
+        .Circle => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x - r, at.y - r, r * 2.0, r * 2.0), fill: ink, radius: r }) }
+        .Square => {
+            let k = r * 0.9
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x - k, at.y - k, k * 2.0, k * 2.0), fill: ink, radius: 1.0 })
+        }
+        .Diamond => {
+            let k = r * 1.25
+            v.tri(ui.engine.tri_inst(at.x - k, at.y, at.x, at.y - k, at.x + k, at.y, ink, ink, ink, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+            v.tri(ui.engine.tri_inst(at.x - k, at.y, at.x + k, at.y, at.x, at.y + k, ink, ink, ink, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+        }
+        .Triangle => {
+            let k = r * 1.3
+            v.tri(ui.engine.tri_inst(at.x, at.y - k, at.x + k, at.y + k * 0.8, at.x - k, at.y + k * 0.8, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0))
+        }
+    }
+}
+
+/// How far from a point the pointer may be to choose it.
+const REACH: f32 = 24.0
+
+/// Points by two values, to show how these go together. `at` is the point whose values are shown in a box, as its group and
+/// its place there, and your app keeps it: `point` tells which one is nearest to the pointer, or was chosen with the
+/// arrow keys, which go from left to right.
+pub fn scatter_chart<Msg>(
+    mut v: ui.View<Msg>, t: sang.Theme, key: str, label: str, groups: [Points], size: ui.Size
+    at: Option<(u64, u64)>, point: |Option<(u64, u64)>| -> Msg, p: ScatterProps = ScatterProps {},
+) {
+    let whole = v.open_col(key, ui.Box { w: .Fixed { pt: size.w } })
+    defer v.end(move whole)
+    let top = legend_of(mut v, t, [(groups[i].name.clone(), groups[i].color ?? i) for i in 0..groups.len()], true, size.w)
+    let title_h = AXIS_PT * t.font_scale * 1.3 + 6.0
+    if p.y_title != "" { title(mut v, t, "y-title", p.y_title, false, size.w, title_h); top += title_h }
+    if p.x_title != "" { top += title_h }
+    let area = ui.Size { w: size.w, h: std.num.max<f32>(size.h - top, 1.0) }
+
+    let (xs, ys, n): ((f64, f64), (f64, f64), u64) = ((0.0, 0.0), (0.0, 0.0), 0)
+    for g in groups {
+        for (x, y) in g.at {
+            if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
+            xs = if n == 0 { (x, x) } else { (std.num.min<f64>(xs.0, x), std.num.max<f64>(xs.1, x)) }
+            ys = if n == 0 { (y, y) } else { (std.num.min<f64>(ys.0, y), std.num.max<f64>(ys.1, y)) }
+            n += 1
+        }
+    }
+    let across = Scale.fit(xs.0, xs.1, std.num.clamp<u64>((size.w / 90.0).to_u64(), 2, 10))
+    let (xp, yp) = (ChartProps { prefix: p.x_prefix.clone(), suffix: p.x_suffix.clone() }, ChartProps { prefix: p.y_prefix.clone(), suffix: p.y_suffix.clone() })
+    let labels = tick_names(across, xp)
+    let plot = plot_in(mut v, t, labels.len(), ys, area, true, yp)
+
+    // Where each point is, with those that aren't drawn far away.
+    let spots: Vec<Vec<ui.canvas.Pt>> = []
+    for g in groups {
+        spots.push([if std.f64.is_finite(x) && std.f64.is_finite(y) {
+            ui.canvas.Pt { x: plot.x + plot.w * across.at(x).to_f32(), y: plot.py(y) }
+        } else { ui.canvas.Pt { x: -1.0e6, y: -1.0e6 } } for (x, y) in g.at])
+    }
+    let chosen: Option<(u64, u64)> = if at is .Some((g, i)) && g < spots.len() && i < spots[g].len() && spots[g][i].x >= 0.0 { at } else { .None }
+
+    let style = ring(mut v, "plot")
+    let body = v.open_stack("plot", ui.Box { h: .Fixed { pt: area.h }, style })
+    for i in 0..labels.len() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.f32.round(plot.px(i)), plot.y, 1.0, plot.h), fill: t.palette.divider }) }
+    axes(mut v, t, labels, plot, area, yp)
+    // Many points are smaller, and without rings, which would hide more than they separate.
+    let many = n > 400
+    for g in 0..groups.len() {
+        let color = groups[g].color ?? g
+        v.stack("group:${g}", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            for s in spots[g] {
+                if s.x < 0.0 { continue }
+                if !many { shape(mut v, Shape.of(color), s, 5.5, t.palette.paper) }
+                shape(mut v, Shape.of(color), s, if many { 3.0 } else { 4.0 }, series_color(t, color))
+            }
+        }
+    }
+    if chosen is .Some((g, i)) {
+        let (color, s) = (groups[g].color ?? g, spots[g][i])
+        v.stack("chosen", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            shape(mut v, Shape.of(color), s, 9.0, t.palette.paper)
+            shape(mut v, Shape.of(color), s, 6.5, series_color(t, color))
+        }
+        let (x, y) = groups[g].at[i]
+        let name = if i < groups[g].names.len() { groups[g].names[i].clone() } else { groups[g].name.clone() }
+        tip(mut v, t, name, [
+            (.Some(series_color(t, color)), shown(.Some(x), xp), p.x_title.clone()), (.None, shown(.Some(y), yp), p.y_title.clone())
+        ], s.x - 14.0, s.x + 14.0, area)
+    }
+    v.end(move body)
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let to: Option<(u64, u64)> = match e.kind {
+            .Move => nearest_spot(spots, e.x, e.y)
+            .Leave => .None
+            .Blur => .None
+            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { spot_key(spots, chosen, k) } else { at }
+            _ => at
+        }
+        if to == at { .Pass } else { .Send(point(to)) }
+    })
+    let text = label.clone()
+    if chosen is .Some((g, i)) {
+        let (x, y) = groups[g].at[i]
+        let name = if i < groups[g].names.len() { ", ${groups[g].names[i]}" } else { "" }
+        text = "${text}. ${groups[g].name}${name}. ${p.x_title}: ${shown(.Some(x), xp)}. ${p.y_title}: ${shown(.Some(y), yp)}"
+    } else {
+        for g in groups { text = "${text}. ${g.name}: ${g.at.len()} points" }
+    }
+    v.describe_image(text)
+    if p.x_title != "" { title(mut v, t, "x-title", p.x_title, true, size.w, title_h) }
+}
+
+/// The name of an axis, above the left end or below the right one.
+fn title<Msg>(mut v: ui.View<Msg>, t: sang.Theme, key: str, text: str, below: bool, w: f32, h: f32) {
+    let font = sang.theme_font(t, AXIS_PT, ui.FACE_MEDIUM, if below { .Right } else { .Left })
+    v.stack(key, ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        v.decorative()
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, if below { 6.0 } else { 0.0 }, w, h - 6.0), font, color: t.palette.muted })
+    }
+}
+
+fn nearest_spot(spots: Vec<Vec<ui.canvas.Pt>>, x: f32, y: f32) -> Option<(u64, u64)> {
+    let (best, far): (Option<(u64, u64)>, f32) = (.None, REACH * REACH)
+    for g in 0..spots.len() {
+        for i in 0..spots[g].len() {
+            let (dx, dy) = (spots[g][i].x - x, spots[g][i].y - y)
+            let d = dx * dx + dy * dy
+            // The later of two at the same place lies on top.
+            if d <= far { best = .Some((g, i)); far = d }
+        }
+    }
+    best
+}
+
+/// The next point to the left or right, whatever its group. Those at the same x follow each other.
+fn spot_key(spots: Vec<Vec<ui.canvas.Pt>>, at: Option<(u64, u64)>, k: ui.KeyIn) -> Option<(u64, u64)> {
+    let right = k == .Right || k == .Home
+    if k == .Escape { return .None }
+    if !right && k != .Left && k != .End { return at }
+    let from: Option<(u64, u64)> = if k == .Home || k == .End { .None } else { at }
+    let best: Option<(u64, u64)> = .None
+    for g in 0..spots.len() {
+        for i in 0..spots[g].len() {
+            if spots[g][i].x < 0.0 { continue }
+            let here = (g, i)
+            if from is .Some(f) && !(if right { before(spots, f, here) } else { before(spots, here, f) }) { continue }
+            if best is .None || best is .Some(b) && (if right { before(spots, here, b) } else { before(spots, b, here) }) { best = .Some(here) }
+        }
+    }
+    if best is .None { at } else { best }
+}
+
+fn before(spots: Vec<Vec<ui.canvas.Pt>>, a: (u64, u64), b: (u64, u64)) -> bool {
+    let (xa, xb) = (spots[a.0][a.1].x, spots[b.0][b.1].x)
+    if xa != xb { return xa < xb }
+    a.0 < b.0 || a.0 == b.0 && a.1 < b.1
+}
