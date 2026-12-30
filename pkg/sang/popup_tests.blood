@@ -51,6 +51,14 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
             if s.show == "menu" { sang.menu(mut v, t, "it", "Actions", items(), s.menu, |p| .Menu(p), |i| .Item(i)) }
+            for (show, align_end) in [("left", false), ("right", true)] {
+                if s.show != show { continue }
+                v.row("bar", ui.Box {}) { mut v =>
+                    if align_end { v.spacer("space", .Fill, .Fixed { pt: 0.0 }) }
+                    sang.menu(mut v, t, "it", "New", items(), s.menu, |p| .Menu(p), |i| .Item(i), align_end: align_end)
+                    if !align_end { v.spacer("space", .Fill, .Fixed { pt: 0.0 }) }
+                }
+            }
             if s.show == "city" { sang.autocomplete(mut v, t, "it", "City", s.text, CITIES, s.popup, |move x| .Text(move x), |p| .Popup(p), |i| .City(i)) }
             if s.show == "date" { sang.date_field(mut v, t, "it", "Date", s.date, s.calendar, |p| .Calendar(p), |d| .Date(d), max: .Some(std.time.add_days(DAY, 3))) }
             if s.show == "time" { sang.time_field(mut v, t, "it", "Time", s.time, s.clock, |p| .Clock(p), |x| .Time(x), min: .Some(sang.time_at(9 * 60 + 30)), max: .Some(sang.time_at(17 * 60))) }
@@ -163,6 +171,26 @@ test "a menu closes on Escape, Tab or a click outside, which doesn't reach the p
     click(mut s, mut w, trigger)
     click(mut s, mut w, trigger)
     assert !s.menu.open
+}
+
+test "opening a menu leaves its button where it was, and lines up with it" {
+    for show in ["left", "right"] {
+        let s = App { show: show.clone() }
+        let w = start(mut s)
+        let menu = ui.key("root").child("page").child("bar").child("it")
+        let trigger = menu.child("trigger")
+        let .Some(before) = w.rect_of(trigger) else { assert false; return }
+        click(mut s, mut w, trigger.child("action"))
+        let (.Some(after), .Some(panel)) = (w.rect_of(trigger), w.rect_of(menu.child("popup").child("panel"))) else { assert false; return }
+        assert before.x == after.x && before.w == after.w && panel.w == 220.0
+        if show == "left" { assert panel.x == after.x } else { assert panel.x + panel.w == after.x + after.w }
+        click(mut s, mut w, menu.child("popup").child("panel").index(2).child("item"))
+        assert s.item == .Some(2)
+        s.menu = sang.Popup.shown()
+        frame(mut s, mut w)
+        click(mut s, mut w, ui.key("root").child("page").child("under"))
+        assert !s.menu.open && s.hits == 0
+    }
 }
 
 test "a menu ignores a click on a disabled entry and takes one on an enabled entry" {

@@ -16,13 +16,16 @@ struct PanelSpec {
     w: ui.Sizing = .Fill
     /// Line the panel up with the right edge of what it belongs to, and let it grow to the left.
     align_end: bool = false
+    /// Takes no width either, for a control that is only as wide as its text: a wide child would stretch it. Then align
+    /// what the panel is in to the same side.
+    narrow: bool = false
 }
 
 /// A floating panel under the element before it, taking no room itself. Under the panel lies a layer
 /// larger than any window that sends `close`, so a click anywhere else in the same scroll area
 /// closes it. Draw the content next, then call `popup_end`.
 fn popup<Msg>(mut v: ui.View<Msg>, t: Theme, p: PanelSpec, move close: Msg) -> (ui.Group, ui.Group) {
-    let anchor = v.open_col("popup", ui.Box { h: .Fixed { pt: 0.0 }, align: if p.align_end { .End } else { .Start } })
+    let anchor = v.open_col("popup", ui.Box { w: if p.narrow { .Fixed { pt: 0.0 } } else { .Fill }, h: .Fixed { pt: 0.0 }, align: if p.align_end { .End } else { .Start } })
     v.col("outside", ui.Box { h: .Fixed { pt: 0.0 }, align: .Center, justify: .Center }) { mut v =>
         let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
         v.rect("layer", ui.Box { w: .Fixed { pt: 16000.0 }, h: .Fixed { pt: 16000.0 }, style: st })
@@ -104,7 +107,7 @@ pub fn menu<Msg>(
     mut v: ui.View<Msg>, t: Theme, key: str, label: str, items: [MenuItem], state: Popup,
     send: |Popup| -> Msg, pick: |u64| -> Msg, p: MenuProps = MenuProps {},
 ) {
-    v.col(key, ui.Box { w: .Hug }) { mut v =>
+    v.col(key, ui.Box { w: .Hug, align: if p.align_end { .End } else { .Start } }) { mut v =>
         let flip = send(Popup { open: !state.open })
         button(mut v, t, "trigger", label, move flip, variant: p.variant, tone: p.tone, size: p.size, end_icon: if state.open { "chevron.up" } else { "chevron.down" })
         if state.open {
@@ -118,7 +121,7 @@ pub fn menu<Msg>(
                 v.key(.Enter, ui.Mods {}, pick(i))
                 v.key(.Space, ui.Mods {}, pick(i))
             }
-            let panel = popup(mut v, t, .{ w: .Fixed { pt: p.width }, align_end: p.align_end }, send(Popup {}))
+            let panel = popup(mut v, t, .{ w: .Fixed { pt: p.width }, align_end: p.align_end, narrow: true }, send(Popup {}))
             for i in 0..items.len() {
                 if items[i].divider { divider(mut v, t, "line:${i}") }
                 v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v => menu_row(mut v, t, items[i], state.at == .Some(i), pick(i)) }
