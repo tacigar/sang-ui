@@ -344,3 +344,8 @@ test "in_sight gives the rows that are drawn, as the grid scrolls, sorts and gro
     act(mut s, .Search("nothing has this"))
     assert s.g.in_sight(small).len() == 0
 }
+
+test "the count of rows fits one row" {
+    assert sang.row_count(1, 1) == "1 row" && sang.row_count(0, 1) == "0 of 1 row"
+    assert sang.row_count(0, 0) == "0 rows" && sang.row_count(1, 14) == "1 of 14 rows" && sang.row_count(1200, 1200) == "1,200 rows"
+}

@@ -513,9 +513,15 @@ pub fn data_grid<Msg>(
         let n = g.shown.len()
         let picks = g.picks()
         sang.text(mut v, t, "picks", if picks > 0 { "${grouped(picks)} selected" } else { "" }, variant: .Caption, ink: .Muted, fill: true)
-        sang.text(mut v, t, "rows", if n == all { "${grouped(n)} rows" } else { "${grouped(n)} of ${grouped(all)} rows" }, variant: .Caption, ink: .Muted)
+        sang.text(mut v, t, "rows", row_count(n, all), variant: .Caption, ink: .Muted)
     }
     v.end(move whole)
+}
+
+/// Such as "1 row", or "2 of 14 rows" when a filter hides some.
+fn row_count(shown: u64, all: u64) -> str {
+    let noun = if all == 1 { "row" } else { "rows" }
+    if shown == all { "${grouped(all)} $noun" } else { "${grouped(shown)} of ${grouped(all)} $noun" }
 }
 
 /// `n` with a comma between groups of three digits.
