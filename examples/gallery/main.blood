@@ -416,7 +416,7 @@ fn charts(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
 
 const FILES: [sang.TreeItem; 9] = [
     sang.TreeItem { label: "sang-ui", icon: "folder" }
-    sang.TreeItem { label: "pkg", icon: "folder", depth: 1 }
+    sang.TreeItem { label: "pkg", icon: "folder", depth: 1, action: "plus", action_label: "Add to pkg" }
     sang.TreeItem { label: "button.blood", icon: "doc", depth: 2, trailing: "6 KB" }
     sang.TreeItem { label: "tree.blood", icon: "doc", depth: 2, trailing: "11 KB" }
     sang.TreeItem { label: "examples", icon: "folder", depth: 1 }
@@ -441,6 +441,7 @@ fn on_file(mut s: State, a: sang.TreeAct, mut cmds: ui.Cmds<Msg>) {
     match a {
         .Toggle(i) => s.files_open[i] = !s.files_open[i]
         .Pick(i) => s.file = .Some(i)
+        .Action(_) => s.hits += 1
         .Focus(id) => cmds.focus(id)
     }
 }
@@ -449,6 +450,7 @@ fn on_access(mut s: State, a: sang.TreeAct, mut cmds: ui.Cmds<Msg>) {
     match a {
         .Toggle(i) => s.access_open[i] = !s.access_open[i]
         .Pick(i) => sang.tree_flip(ACCESS, i, mut s.access)
+        .Action(_) => {}
         .Focus(id) => cmds.focus(id)
     }
 }

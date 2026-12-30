@@ -171,7 +171,7 @@ filtering, a new window size and data that is no longer fresh, all in one place.
 - A tooltip shows on hover only, not on keyboard focus, and at once.
 - Calendars and clocks are labelled in English, and dates are shown as ISO dates.
 - `ui` has no tree role, so screen readers hear a `tree` as buttons that are open or closed, without their level.
-- `tree` draws every open entry. Entries can't be dragged or renamed.
+- `tree` draws every open entry. Entries can't be dragged or renamed, and have at most one button (`action`).
 - `table` and `data_table` draw every row and hold only text. Use `data_grid` for long data.
 - `data_grid` needs its size: `ui` doesn't tell it how much room there is, so work it out from `v.width()` and `v.height()`. Its columns always share that width: there is no scrolling
   sideways yet. All rows have the same height, cells can't be edited in place, and the selection goes by row number.

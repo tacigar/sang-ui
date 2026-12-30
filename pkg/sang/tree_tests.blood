@@ -4,6 +4,7 @@ namespace sang.tree_tests
 
 struct App {
     checks: bool = false
+    added: Option<u64> = .None
     at: Option<u64> = .None
     open: [bool; 8] = [true, false, false, false, false, false, false, false]
     checked: [bool; 8] = [false; 8]
@@ -12,7 +13,7 @@ struct App {
 /// 0 src > (1 ui > (2 a, 3 b), 4 main), 5 locked > 6 secret, 7 readme
 const ITEMS: [sang.TreeItem; 8] = [
     sang.TreeItem { label: "src" }
-    sang.TreeItem { label: "ui", depth: 1 }
+    sang.TreeItem { label: "ui", depth: 1, action: "plus", action_label: "Add to ui" }
     sang.TreeItem { label: "a", depth: 2 }
     sang.TreeItem { label: "b", depth: 2, disabled: true }
     sang.TreeItem { label: "main", depth: 1 }
@@ -34,6 +35,7 @@ priv fn act(mut s: App, a: sang.TreeAct, mut cmds: ui.Cmds<Msg>) {
     match a {
         .Toggle(i) => s.open[i] = !s.open[i]
         .Pick(i) => if s.checks { sang.tree_flip(ITEMS, i, mut s.checked) } else { s.at = .Some(i) }
+        .Action(i) => s.added = .Some(i)
         .Focus(id) => cmds.focus(id)
     }
 }
@@ -70,6 +72,8 @@ priv fn key(mut s: App, mut w: ui.Scene<Msg>, k: ui.KeyIn) {
 }
 
 priv fn entry(i: u64) -> ui.Id { ui.key("it").index(i).child("item").child("action") }
+
+priv fn more(i: u64) -> ui.Id { ui.key("it").index(i).child("item").child("more").child("button").child("action") }
 
 priv fn shown(w: ui.Scene<Msg>, i: u64) -> bool { w.rect_of(entry(i)) is .Some(_) }
 
@@ -126,12 +130,16 @@ test "arrow keys move, open, go in, go out and close, past disabled entries" {
     assert s.at == .Some(0)
 }
 
-test "Tab stops once on each entry" {
+test "Tab stops once on each entry, and on its button" {
     let s = App {}
     let w = start(s)
     w.input_with(mut s, .Focus { id: entry(0) }, draw, on)
     key(mut s, mut w, .Tab)
     assert w.eph.focus == entry(1)
+    key(mut s, mut w, .Tab)
+    assert w.eph.focus == more(1)
+    key(mut s, mut w, .Enter)
+    assert s.added == .Some(1)
     key(mut s, mut w, .Tab)
     assert w.eph.focus == entry(4)
 }
@@ -173,4 +181,19 @@ test "screen readers are told what is open, chosen and checked" {
     let w2 = start(c)
     let (.Some(a), .Some(b)) = (w2.a11y.node(entry(4)), w2.a11y.node(entry(0))) else { assert false; return }
     assert (a.flags & ui.CHECKED) != 0 && (b.flags & ui.CHECKED) == 0 && (b.flags & ui.EXPANDED) != 0
+}
+
+test "the button of an entry neither chooses nor opens it" {
+    for checks in [false, true] {
+        let s = App { checks }
+        let w = start(s)
+        let .Some(r) = w.rect_of(more(1)) else { assert false; return }
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        w.input_with(mut s, .Down { x, y }, draw, on)
+        w.input_with(mut s, .Up { x, y }, draw, on)
+        assert s.added == .Some(1) && s.at is .None && !s.open[1] && !s.checked[2]
+        // The rest of the entry still chooses it.
+        press_at(mut s, mut w, 1, r.x - 30.0, 0.0)
+        assert s.at == .Some(1) || s.checked[2]
+    }
 }
