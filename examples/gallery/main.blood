@@ -32,7 +32,7 @@ const PEOPLE: [[str; 3]; 4] = [
 @derive(Eq)
 pub enum Msg {
     Page(u64), Accent(u64), Dark, Hit, Load
-    ToggleSkills, Skill(u64), Seats(str), Weight(str), Notes(sang.AreaEdit), Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
+    ToggleSkills, Skill(u64), Seats(str), Weight(str), Notes(sang.AreaEdit), Route(sang.CodeEdit), Script(sang.CodeEdit), Name(str), Mail(str), ToggleRole, Role(u64), Terms, News, Plan(u64), Volume(f32)
     File(sang.TreeAct), Access(sang.TreeAct), Letter(u64), Folder(u64), Grid(sang.GridAct), Sort(sang.Sort), Row(sang.Rows), Tab(u64), Table(u64), Step(u64), Open(u64), Filter
     Dialog(bool), Point(u64, Option<u64>), Spot(Option<(u64, u64)>), Snack(bool), Drawer(bool)
     View(u64), Langs(sang.PicksAct), Tags(sang.PicksAct), City(str), CityPopup(sang.Popup), CityPick(u64)
@@ -40,6 +40,36 @@ pub enum Msg {
     StartPopup(sang.TimePopup), Start(std.time.TimeOfDay), AlarmPopup(sang.TimePopup), Alarm(std.time.TimeOfDay)
     DatePopup(sang.DatePopup), Date(std.time.Date), Menu(sang.Popup), MenuPick(u64), Team(TeamMsg), Machine(MachineMsg)
 }
+
+const ROUTE: str = r#"# Most of it goes to v1
+kind: Route
+metadata:
+  name: reviews
+  labels: {team: shop, tier: 2}
+spec:
+  hosts: [reviews.example.com, "reviews"]
+  enabled: true
+  subsets:
+    - name: v1
+      weight: 80
+    - name: v2 # new
+      weight: 20
+  note: |
+    A text with several lines:
+    none of this is a name.
+  timeout: 1.5s
+  description: 長い値は次の行に続きます。この欄は幅が決まっているので、はみ出さずに折り返して表示されます。
+"#
+
+const SCRIPT: str = r#"-- Adds a header to each answer
+function on_response(handle)
+  local headers = handle:headers()
+  if header:get("x-team") == nil then
+    headers:add("x-team", 'shop')
+  end
+  return 42
+end
+"#
 
 pub struct State {
     pub page: u64 = 0
@@ -54,6 +84,8 @@ pub struct State {
     pub seats: str = "4"
     pub weight: str = "72.5"
     pub notes: sang.TextArea = sang.TextArea.new("")
+    pub route: sang.CodeArea = sang.CodeArea.new(ROUTE)
+    pub script: sang.CodeArea = sang.CodeArea.new(SCRIPT)
     pub role: Option<u64> = .None
     pub role_open: bool = false
     pub terms: bool = true
@@ -175,6 +207,14 @@ fn inputs(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
         sang.card(mut v, t, "numbers", "Numbers", "", .{ gap: 16.0 }) { mut v =>
             sang.number_field(mut v, t, "seats", "Seats", s.seats, |move x| .Seats(move x), range: .{ min: 1.0, max: 12.0 }, helper: "1 to 12")
             sang.number_field(mut v, t, "weight", "Weight", s.weight, |move x| .Weight(move x), range: .{ min: 0.0, step: 0.5, decimals: 1 }, unit: "kg")
+        }
+    }
+    v.row("code", ui.Box { gap: 16.0 }) { mut v =>
+        sang.card(mut v, t, "route", "YAML", "", .{ w: .Fixed { pt: 520.0 } }) { mut v =>
+            sang.code_area(mut v, t, "code", "Route", s.route, |move e| .Route(move e), language: .Yaml, rows: 12, helper: "Tab indents")
+        }
+        sang.card(mut v, t, "script", "Lua", "", .{ gap: 14.0 }) { mut v =>
+            sang.code_area(mut v, t, "code", "Script", s.script, |move e| .Script(move e), language: .Lua, rows: 12, width: 410.0, error: "Line 4: there is no such function", bad_line: 4)
         }
     }
 }
@@ -622,6 +662,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Seats(x) => s.seats = move x
         .Weight(x) => s.weight = move x
         .Notes(e) => s.notes.apply(move e)
+        .Route(e) => s.route.apply(move e)
+        .Script(e) => s.script.apply(move e)
         .File(a) => on_file(mut s, a, mut cmds)
         .Access(a) => on_access(mut s, a, mut cmds)
         .Folder(i) => s.folder = i
@@ -721,6 +763,10 @@ pub fn main() -> u8 {
                 s.weight = "7x"
                 s.notes = sang.TextArea.new("The quick brown fox jumps over the lazy dog, then has a rest under a tree.\n吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所で泣いていた。\n\nLast line")
                 s.notes.apply(.Select { anchor: 60, caret: 120, goal: .None })
+            }
+            if args[i] == "--code" {
+                s.route.apply(sang.CodeEdit { act: .Edit(.Select { anchor: 150, caret: 230, goal: .None }) })
+                s.script.apply(sang.CodeEdit { act: .Edit(.Select { anchor: 0, caret: 0, goal: .None }) })
             }
             if args[i] == "--dial" { s.end_popup.open = true }
             if args[i] == "--alarm" { s.alarm_popup = sang.TimePopup { open: true, cursor: sang.time_at(18 * 60 + 41), hand: .Minute } }

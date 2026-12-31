@@ -56,6 +56,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `button` | `button`, `icon_button` |
 | `input` | `text_field`, `select`, `multi_select`, `checkbox`, `radio`, `radio_group`, `switch`, `slider` |
 | `area` | `text_area`, with its state `TextArea` |
+| `code` | `code_area`, with its state `CodeArea`: line numbers, indentation, and colours for YAML and Lua |
 | `number` | `number_field`, with its limits `NumberRange` |
 | `date` | `date_field`, `calendar` |
 | `time` | `time_field`, `clock` |
@@ -159,8 +160,9 @@ filtering, a new window size and data that is no longer fresh, all in one place.
 - Icon names are SF Symbols, which only macOS has. Other systems need a mapping.
 - An empty text field shows its label as the hint. `ui` has one string for both, so there is no separate placeholder.
 - `text_area` has a fixed width and grows with its text: `ui` doesn't tell a component how wide it is. Line ends in pasted
-  text become spaces, because `ui` removes them before a component sees the text. Screen readers get its name and
-  selection, not all of its text.
+  text become spaces, because `ui` removes them before a component sees the text. An app that can read the clipboard sets
+  `pastes`, and gives the text to `TextArea.paste` when `AreaEdit.Paste` comes. The same goes for `code_area`. Screen readers
+  get their name and selection, not all of their text.
 - `multi_autocomplete` has a fixed width too. Once it has chips, screen readers get its name as its value, because a name would
   show as a hint. Tab stops on each chip.
 - Menus, dropdowns, calendars and tooltips always open downwards, even at the bottom of the window. `ui` doesn't tell a

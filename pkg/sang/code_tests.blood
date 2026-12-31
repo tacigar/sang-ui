@@ -1,0 +1,147 @@
+namespace sang.code_tests
+
+enum Msg { Edit(sang.CodeEdit) }
+
+struct App { c: sang.CodeArea, pastes: u64 = 0 }
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    sang.code_area(mut v, sang.Theme.light(), "it", "YAML", s.c, |move e| .Edit(move e), language: .Yaml, width: 400.0, rows: 5, pastes: true, error: "no", bad_line: 2)
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Edit(e) => if e.act is .Paste { s.pastes += 1 } else { s.c.apply(move e) } }
+    move cmds
+}
+
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn input() -> ui.Id { ui.key("it").child("box").child("input") }
+
+priv fn start(text: str) -> (App, ui.Scene<Msg>) {
+    let s = App { c: sang.CodeArea.new(text) }
+    let w = ui.Scene.open<Msg>(512, 500.0, 400.0)
+    frame(s, mut w)
+    w.input_with(mut s, .Focus { id: input() }, draw, on)
+    frame(s, mut w)
+    (move s, move w)
+}
+
+priv fn send(mut s: App, mut w: ui.Scene<Msg>, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    frame(s, mut w)
+}
+
+priv fn key(mut s: App, mut w: ui.Scene<Msg>, k: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { send(mut s, mut w, .Key { key: k, mods }) }
+
+/// Each part as its kind and its text.
+priv fn colours(text: str, language: sang.Language) -> str {
+    let out = ""
+    for p in sang.code_parts(text, language) {
+        let k = match p.ink { .Plain => "p", .Name => "n", .Text => "t", .Value => "v", .Word => "w", .Mark => "m", .Note => "c" }
+        out.push("$k[${text[p.start..p.end]}]")
+    }
+    out
+}
+
+test "YAML has its names, values and comments" {
+    assert colours("host: a.com # why", .Yaml) == "n[host]m[:]t[a.com]c[# why]"
+    assert colours("- port: 80", .Yaml) == "m[-]n[port]m[:]v[80]"
+    assert colours("on: true\nurl: http://x#y", .Yaml) == "n[on]m[:]v[true]n[url]m[:]t[http://x#y]"
+    assert colours("\"@type\": 'it''s # 1'", .Yaml) == "n[\"@type\"]m[:]t['it''s # 1']"
+    assert colours("x: [a, 1]", .Yaml) == "n[x]m[:]m[[]t[a]m[,]v[1]m[]]"
+    assert colours("x: {a: 1}", .Yaml) == "n[x]m[:]m[{]n[a]m[:]v[1]m[}]"
+    // What is written in a block is text, up to the next line that isn't in it.
+    assert colours("a: |\n  b: 1\n\n  # c\nd: 2", .Yaml) == "n[a]m[:]w[|]t[b: 1]t[# c]n[d]m[:]v[2]"
+    assert colours("", .Yaml) == "" && colours("---\nあ: い", .Yaml) == "m[---]n[あ]m[:]t[い]"
+    // Nothing of these is whole.
+    for x in ["\"", "a: \"", "- ", ": ", "x: [", "'\\", "a: '\n  b", "{\"", "- - -", "#", "a: |"] { let _ = colours(x, .Yaml) }
+}
+
+test "Lua has its words, calls and long texts" {
+    assert colours("local x = f(1) -- one", .Lua) == "w[local]p[x]n[f]v[1]c[-- one]"
+    assert colours("return \"a\\\"b\" .. nil", .Lua) == "w[return]t[\"a\\\"b\"]v[nil]"
+    assert colours("--[[ a\nb ]] end", .Lua) == "c[--[[ a\nb ]]]w[end]"
+    for x in ["[[", "--[[", "\"", "'\\", "-", "x("] { let _ = colours(x, .Lua) }
+}
+
+test "a new line goes on where the last one started, and deeper after a colon" {
+    let (s, w) = start("")
+    send(mut s, mut w, .Commit { text: "a:" })
+    key(mut s, mut w, .Enter)
+    send(mut s, mut w, .Commit { text: "b: 1" })
+    key(mut s, mut w, .Enter)
+    assert s.c.area.text == "a:\n  b: 1\n  "
+    // Backspace takes back the whole step.
+    key(mut s, mut w, .Backspace)
+    assert s.c.area.text == "a:\n  b: 1\n"
+    key(mut s, mut w, .Tab)
+    assert s.c.area.text == "a:\n  b: 1\n  "
+}
+
+test "Tab moves all lines of a selection, and Shift-Tab moves them back" {
+    let (s, w) = start("a\n\n  b\nc")
+    key(mut s, mut w, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    key(mut s, mut w, .Tab)
+    assert s.c.area.text == "  a\n\n    b\n  c"
+    key(mut s, mut w, .Tab, ui.Mods { shift: true })
+    key(mut s, mut w, .Tab, ui.Mods { shift: true })
+    assert s.c.area.text == "a\n\nb\nc"
+    s.c.area.apply(.Undo)
+    assert s.c.area.text == "a\n\n  b\nc"
+    // Without a selection, the caret stays where it is in the line.
+    let (one, x) = start("  ab")
+    key(mut one, mut x, .End)
+    key(mut one, mut x, .Left)
+    key(mut one, mut x, .Tab, ui.Mods { shift: true })
+    assert one.c.area.text == "ab" && one.c.area.caret == 1
+}
+
+test "the caret stays in sight, and a scroll leaves it behind" {
+    let (s, w) = start("1\n2\n3\n4\n5\n6\n7\n8\n9")
+    assert s.c.first_row(0, 9, 5) == 0
+    key(mut s, mut w, .Down, ui.Mods { cmd: true })
+    assert s.c.area.caret == 17 && s.c.first_row(8, 9, 5) == 4
+    // Back up in what is in sight, nothing moves.
+    key(mut s, mut w, .Up)
+    assert s.c.first_row(7, 9, 5) == 4
+    let .Some(r) = w.rect_of(input()) else { assert false; return }
+    send(mut s, mut w, .Wheel { x: r.x + 50.0, y: r.y + 30.0, dy: -1000.0 })
+    assert s.c.first_row(7, 9, 5) == 0 && s.c.area.caret == 15
+    // A click lands on the row under it.
+    send(mut s, mut w, .Wheel { x: r.x + 50.0, y: r.y + 30.0, dy: 41.0 })
+    let top = s.c.first_row(7, 9, 5)
+    assert top > 0 && top < 4
+    send(mut s, mut w, .Down { x: r.x + 50.0, y: r.y + 12.0 })
+    send(mut s, mut w, .Up { x: r.x + 50.0, y: r.y + 12.0 })
+    assert sang.line_start(s.c.area.text, s.c.area.caret) == top * 2 && s.c.first_row(top, 9, 5) == top
+    // Typing brings it back.
+    send(mut s, mut w, .Wheel { x: r.x + 50.0, y: r.y + 30.0, dy: 1000.0 })
+    key(mut s, mut w, .Up, ui.Mods { cmd: true })
+    assert s.c.first_row(0, 9, 5) == 0
+}
+
+test "Command-V asks the app, and what it pastes keeps its lines" {
+    let (s, w) = start("")
+    key(mut s, mut w, .Char { ch: 'v' }, ui.Mods { cmd: true })
+    assert s.pastes == 1 && s.c.area.text == ""
+    s.c.paste("a:\r\n\tb: 1\n")
+    frame(s, mut w)
+    assert s.c.area.text == "a:\n  b: 1\n"
+    send(mut s, mut w, .Preedit { text: "にほ", cursor_start: 6u32, cursor_end: 6u32 })
+    assert s.c.area.composing == "にほ"
+    send(mut s, mut w, .Commit { text: "日本", composed: true })
+    assert s.c.area.text == "a:\n  b: 1\n日本"
+}
+
+test "a long text is drawn only where it is in sight" {
+    let text = ""
+    for i in 0..2000u64 { text.push("- name: item-$i\n  value: $i\n") }
+    let (s, w) = start(text)
+    let few = w.draft.node_count()
+    key(mut s, mut w, .Down, ui.Mods { cmd: true })
+    assert s.c.first_row(4000, 4001, 5) == 3996 && few < 100
+}
