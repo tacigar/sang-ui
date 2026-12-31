@@ -39,6 +39,8 @@ pub struct TextArea {
     Release
     Undo
     Redo
+    /// The user wants to paste, and `pastes` is on. Read the clipboard, and give its text to `TextArea.paste`.
+    Paste
 }
 
 /// Text with the caret at its end.
@@ -63,7 +65,7 @@ pub fn TextArea.apply(mut a: TextArea, move edit: AreaEdit) {
             a.composing = ""
             let clean = area_clean(x)
             // One undo takes back a run of typing, up to a space or a new line.
-            let run = clean != "" && clean != "\n" && clean != " "
+            let run = clean != "" && !clean.contains("\n") && clean != " "
             let (lo, hi) = (a.low(), a.high())
             if clean == "" && lo == hi { return }
             a.splice(lo, hi, clean, run && a.typing && lo == hi)
@@ -98,8 +100,19 @@ pub fn TextArea.apply(mut a: TextArea, move edit: AreaEdit) {
             a.past.push(a.now())
             a.restore(a.future.pop() ?? a.now())
         }
+        .Paste => {}
     }
 }
+
+/// Puts `text` in place of the selection, with its line ends. One undo takes back all of it.
+pub fn TextArea.paste(mut a: TextArea, text: str) {
+    a.typing = false
+    a.apply(.Insert(text.clone()))
+    a.typing = false
+}
+
+/// Command-V, and nothing else.
+fn is_paste(key: ui.KeyIn, mods: ui.Mods) -> bool { key == .Char { ch: 'v' } && mods.cmd && !mods.shift && !mods.opt && !mods.ctrl }
 
 fn TextArea.now(a: TextArea) -> AreaPast { AreaPast { text: a.text.clone(), anchor: a.anchor, caret: a.caret } }
 
@@ -318,11 +331,13 @@ pub struct AreaProps {
     pub width: f32 = 320.0
     /// How many lines to show at least. The box grows with the text.
     pub rows: u64 = 3
+    /// Sends `AreaEdit.Paste` for Command-V. `ui` can only paste one line, so an app that can read the clipboard should.
+    pub pastes: bool = false
 }
 
 /// A labelled text field with several lines. Enter starts a new line; Command-Enter is left for you to bind with `v.key`.
 /// Pass each edit to `TextArea.apply`. The editable node is `key/box/input`.
-/// Copying keeps line ends, but `ui` turns those of pasted text into spaces before they get here.
+/// Copying keeps line ends, but `ui` turns those of pasted text into spaces before they get here. See `pastes`.
 pub fn text_area<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, a: TextArea, send: |move AreaEdit| -> Msg, p: AreaProps = AreaProps {}) {
     let bad = p.error != ""
     let font = theme_font(t, 14.0, ui.FACE_REGULAR, .Left)
@@ -357,10 +372,10 @@ pub fn text_area<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, a: Te
                 match e.kind {
                     .Text { text } => .Send(send(.Insert(text.clone())))
                     .Composing { text, caret } => .Send(send(.Compose { text: text.clone(), caret }))
-                    .Key { key, .. } => match area_key(a, lines, key, e.mods, x, widths) {
+                    .Key { key, .. } => if p.pastes && is_paste(key, e.mods) { .Send(send(.Paste)) } else { match area_key(a, lines, key, e.mods, x, widths) {
                         .Some(edit) => .Send(send(move edit))
                         .None => .Pass
-                    }
+                    } }
                     .Down { button, clicks } => {
                         if !(button is .Left) || busy { return .Pass }
                         let at = area_hit(a.text, lines, e.x - left, (e.y - top) / row_h, widths)

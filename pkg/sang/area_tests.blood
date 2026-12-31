@@ -167,3 +167,22 @@ test "line ends from other systems are cleaned, and offsets never split a charac
     b.apply(.Select { anchor: 1, caret: 99, goal: .None })
     assert b.anchor == 0 && b.caret == 6
 }
+
+priv fn draw_pastes(s: App, mut v: ui.View<Msg>) {
+    sang.text_area(mut v, sang.Theme.light(), "it", "Notes", s.a, |move e| .Edit(move e), width: 200.0, pastes: true)
+}
+
+test "an app that reads the clipboard can paste several lines" {
+    let (s, w) = start("ab")
+    s.sent = 0
+    w.input_with(mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } }, draw_pastes, on)
+    assert s.sent == 1 && s.a.text == "ab"
+    s.a.apply(.Insert("c"))
+    s.a.paste("x:\r\n  y: 1")
+    assert s.a.text == "abcx:\n  y: 1"
+    s.a.apply(.Insert("2"))
+    s.a.apply(.Undo)
+    assert s.a.text == "abcx:\n  y: 1"
+    s.a.apply(.Undo)
+    assert s.a.text == "abc"
+}
