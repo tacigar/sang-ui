@@ -19,20 +19,22 @@ struct PanelSpec {
     /// Takes no width either, for a control that is only as wide as its text: a wide child would stretch it. Then align
     /// what the panel is in to the same side.
     narrow: bool = false
+    /// Grows upwards. Then draw it before what it belongs to.
+    up: bool = false
 }
 
 /// A floating panel under the element before it, taking no room itself. Under the panel lies a layer
 /// larger than any window that sends `close`, so a click anywhere else in the same scroll area
 /// closes it. Draw the content next, then call `popup_end`.
-fn popup<Msg>(mut v: ui.View<Msg>, t: Theme, p: PanelSpec, move close: Msg) -> (ui.Group, ui.Group) {
-    let anchor = v.open_col("popup", ui.Box { w: if p.narrow { .Fixed { pt: 0.0 } } else { .Fill }, h: .Fixed { pt: 0.0 }, align: if p.align_end { .End } else { .Start } })
+fn popup<Msg>(mut v: ui.View<Msg>, t: Theme, p: PanelSpec, move close: Msg) -> (ui.Group, ui.Group, bool) {
+    let anchor = v.open_col("popup", ui.Box { w: if p.narrow { .Fixed { pt: 0.0 } } else { .Fill }, h: .Fixed { pt: 0.0 }, align: if p.align_end { .End } else { .Start }, justify: if p.up { .End } else { .Start } })
     v.col("outside", ui.Box { h: .Fixed { pt: 0.0 }, align: .Center, justify: .Center }) { mut v =>
         let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
         v.rect("layer", ui.Box { w: .Fixed { pt: 16000.0 }, h: .Fixed { pt: 16000.0 }, style: st })
         v.on_click(move close)
         v.decorative()
     }
-    v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
+    if !p.up { v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 }) }
     let st = v.style(ui.Style {
         radius: t.radius, bg: .Some(t.palette.paper)
         border_w: 1.0, border: .Some(t.palette.divider)
@@ -41,12 +43,13 @@ fn popup<Msg>(mut v: ui.View<Msg>, t: Theme, p: PanelSpec, move close: Msg) -> (
         overlay: true, blocks_input: true, fade_enter: true
     })
     let panel = v.open_col("panel", ui.Box { w: p.w, gap: 2.0, pad: ui.Insets.all(5.0), style: st })
-    (move anchor, move panel)
+    (move anchor, move panel, p.up)
 }
 
-fn popup_end<Msg>(mut v: ui.View<Msg>, move g: (ui.Group, ui.Group)) {
-    let (anchor, panel) = move g
+fn popup_end<Msg>(mut v: ui.View<Msg>, move g: (ui.Group, ui.Group, bool)) {
+    let (anchor, panel, up) = move g
     v.end(move panel)
+    if up { v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 }) }
     v.end(move anchor)
 }
 
@@ -99,6 +102,8 @@ pub struct MenuProps {
     pub width: f32 = 220.0
     /// Line the menu up with the button's right edge: for buttons at the right of the window.
     pub align_end: bool = false
+    /// Opens the menu above the button: for buttons at the bottom of the window.
+    pub up: bool = false
 }
 
 /// A button that opens a menu. Arrow keys, Home and End move through it, Enter or Space picks, and
@@ -109,6 +114,7 @@ pub fn menu<Msg>(
 ) {
     v.col(key, ui.Box { w: .Hug, align: if p.align_end { .End } else { .Start } }) { mut v =>
         let flip = send(Popup { open: !state.open })
+        if state.open && p.up { menu_panel(mut v, t, items, state, send(Popup {}), pick, p) }
         button(mut v, t, "trigger", label, move flip, variant: p.variant, tone: p.tone, size: p.size, end_icon: if state.open { "chevron.up" } else { "chevron.down" })
         if state.open {
             v.key(.Down, ui.Mods {}, send(Popup { open: true, at: next_item(items, state.at, false) }))
@@ -121,14 +127,18 @@ pub fn menu<Msg>(
                 v.key(.Enter, ui.Mods {}, pick(i))
                 v.key(.Space, ui.Mods {}, pick(i))
             }
-            let panel = popup(mut v, t, .{ w: .Fixed { pt: p.width }, align_end: p.align_end, narrow: true }, send(Popup {}))
-            for i in 0..items.len() {
-                if items[i].divider { divider(mut v, t, "line:${i}") }
-                v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v => menu_row(mut v, t, items[i], state.at == .Some(i), pick(i)) }
-            }
-            popup_end(mut v, move panel)
+            if !p.up { menu_panel(mut v, t, items, state, send(Popup {}), pick, p) }
         }
     }
+}
+
+priv fn menu_panel<Msg>(mut v: ui.View<Msg>, t: Theme, items: [MenuItem], state: Popup, move close: Msg, pick: |u64| -> Msg, p: MenuProps) {
+    let panel = popup(mut v, t, .{ w: .Fixed { pt: p.width }, align_end: p.align_end, narrow: true, up: p.up }, move close)
+    for i in 0..items.len() {
+        if items[i].divider { divider(mut v, t, "line:${i}") }
+        v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v => menu_row(mut v, t, items[i], state.at == .Some(i), pick(i)) }
+    }
+    popup_end(mut v, move panel)
 }
 
 priv fn menu_row<Msg>(mut v: ui.View<Msg>, t: Theme, it: MenuItem, lit: bool, move msg: Msg) {

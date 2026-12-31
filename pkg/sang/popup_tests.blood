@@ -51,6 +51,10 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
             if s.show == "menu" { sang.menu(mut v, t, "it", "Actions", items(), s.menu, |p| .Menu(p), |i| .Item(i)) }
+            if s.show == "up" {
+                v.spacer("above", .Fill, .Fixed { pt: 300.0 })
+                sang.menu(mut v, t, "it", "Actions", items(), s.menu, |p| .Menu(p), |i| .Item(i), up: true)
+            }
             for (show, align_end) in [("left", false), ("right", true)] {
                 if s.show != show { continue }
                 v.row("bar", ui.Box {}) { mut v =>
@@ -191,6 +195,24 @@ test "opening a menu leaves its button where it was, and lines up with it" {
         click(mut s, mut w, ui.key("root").child("page").child("under"))
         assert !s.menu.open && s.hits == 0
     }
+}
+
+test "a menu can open above its button, in the same order" {
+    let s = App { show: "up" }
+    let w = start(mut s)
+    let trigger = it().child("trigger")
+    let .Some(before) = w.rect_of(trigger) else { assert false; return }
+    click(mut s, mut w, trigger.child("action"))
+    let panel = it().child("popup").child("panel")
+    let (.Some(after), .Some(r)) = (w.rect_of(trigger), w.rect_of(panel)) else { assert false; return }
+    assert after == before && r.x == before.x && r.y + r.h == before.y - 6.0 && r.h > 100.0
+    let (.Some(a), .Some(b)) = (w.rect_of(panel.index(0)), w.rect_of(panel.index(3))) else { assert false; return }
+    assert a.y < b.y
+    click(mut s, mut w, panel.index(3).child("item"))
+    assert s.item == .Some(3) && !s.menu.open
+    click(mut s, mut w, trigger.child("action"))
+    click(mut s, mut w, trigger.child("action"))
+    assert !s.menu.open
 }
 
 test "a menu ignores a click on a disabled entry and takes one on an enabled entry" {
