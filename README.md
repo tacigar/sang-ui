@@ -66,7 +66,7 @@ as in `ui`: a component draws the value it is given and sends a message.
 | `surface` | `paper`, `card`, `app_bar`, `accordion`, `divider` |
 | `navigation` | `tabs`, `breadcrumbs`, `pagination`, `stepper`, `nav_item` |
 | `data` | `chip`, `chip_action`, `badge`, `avatar`, `table`, `data_table` |
-| `grid` | `data_grid`, with its state `Grid`: many rows, search, filters, and columns to sort, resize, move and hide |
+| `grid` | `data_grid`, with its state `Grid`: many rows, search, filters, and columns to sort, resize, move, hide, and pin while the others scroll sideways |
 | `list` | `list` |
 | `tree` | `tree`, `check_tree`, with `tree_check` and `tree_flip` for the checkboxes |
 | `feedback` | `alert`, `dialog`, `dialog_actions`, `snackbar`, `linear_progress`, `circular_progress`, `skeleton` |
@@ -175,8 +175,9 @@ filtering, a new window size and data that is no longer fresh, all in one place.
 - `ui` has no tree role, so screen readers hear a `tree` as buttons that are open or closed, without their level.
 - `tree` draws every open entry. Entries can't be dragged or renamed, and have at most one button (`action`).
 - `table` and `data_table` draw every row and hold only text. Use `data_grid` for long data.
-- `data_grid` needs its size: `ui` doesn't tell it how much room there is, so work it out from `v.width()` and `v.height()`. Its columns always share that width: there is no scrolling
-  sideways yet. All rows have the same height, cells can't be edited in place, and the selection goes by row number.
+- `data_grid` needs its size: `ui` doesn't tell it how much room there is, so work it out from `v.width()` and `v.height()`. Its columns share that width until
+  one would get narrower than its `min`; then they scroll sideways. Only the columns in sight are drawn, so Tab doesn't reach the titles of the others:
+  Left and Right scroll while the rows have the focus. Columns can only be pinned at the left. All rows have the same height, cells can't be edited in place, and the selection goes by row number.
 - `ui` tells only `draw` how big the window is. To use `in_sight` in `on`, note the size there, as the "Live rows" page does.
 - Charts need their size, as `data_grid` does. Screen readers get the range of each series, or the values of the
   label that is pointed at. They expect to stand on `paper`, such as in a `card`.

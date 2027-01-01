@@ -5,6 +5,10 @@ pub struct GridColumn {
     pub title: str
     /// In points, before the columns are stretched or squeezed to fill the grid.
     pub width: f32 = 160.0
+    /// The columns aren't squeezed below this. If they don't fit even so, they scroll sideways.
+    pub min: f32 = 64.0
+    /// Stays at the left while the others scroll sideways. People can change that in the menu of the column.
+    pub pinned: bool = false
     /// Line up on the right, sort by value, and let filters compare, as in `>100` or `10..20`.
     pub number: bool = false
     pub sortable: bool = true
@@ -37,11 +41,18 @@ pub struct Grid {
     pub places: Vec<u64> = []
     pub hidden: Vec<bool> = []
     pub widths: Vec<f32> = []
+    /// Whether each column stays at the left.
+    pub pinned: Vec<bool> = []
+    /// How narrow each column may get: its `min`, or the width that someone gave it while the columns scroll.
+    floors: Vec<f32> = []
     pub panel: GridPanel = .Closed
     /// How far the rows are scrolled, in points. May lie past the end after rows go away: `view` corrects it.
     offset: f64 = 0.0
+    /// The same sideways, which `sides` corrects.
+    side: f32 = 0.0
     /// Widths or offset when a drag began.
     held_widths: Vec<f32> = []
+    held_floors: Vec<f32> = []
     held_offset: f64 = 0.0
 }
 
@@ -57,11 +68,14 @@ pub enum GridAct {
     /// `focus` gets the keyboard focus.
     Panel { panel: GridPanel, focus: ui.Id }
     Hide(u64)
+    /// Keeps a column at the left, or lets it scroll again.
+    Pin(u64)
     Move { col: u64, right: bool }
     Dense
     ScrollTo(f64)
-    /// The thumb of the scroll bar was dragged by `by` from where the rows were scrolled to `from`.
-    Bar { kind: ui.DragKind, from: f64, by: f64 }
+    ScrollSide(f32)
+    /// The thumb of a scroll bar was dragged by `by` from where the rows, or the columns with `side`, were scrolled to `from`.
+    Bar { kind: ui.DragKind, side: bool, from: f64, by: f64 }
     /// The line at the right of a column, dragged by `by` in all, or moved by the keyboard.
     /// `room` is the width that all columns share.
     Resize { kind: ui.DragKind, col: u64, by: f32, room: f32 }
@@ -70,7 +84,10 @@ pub enum GridAct {
 
 const GRID_CHECK: f32 = 46.0
 const GRID_BAR: f32 = 14.0
-const GRID_MIN_COL: f32 = 64.0
+/// The height of the scroll bar under the rows.
+const GRID_SIDE: f32 = 14.0
+/// What the columns that stay must leave for the others. Otherwise all of them scroll.
+const GRID_LEAVE: f32 = 96.0
 const GRID_HEAD: f32 = 42.0
 const GRID_GRIP: f32 = 9.0
 const GRID_THUMB: f32 = 28.0
@@ -95,6 +112,9 @@ pub fn Grid.refresh(mut g: Grid, cols: [GridColumn], rows: u64, text: |u64, u64|
         g.places = []
         g.hidden = []
         g.widths = []
+        g.pinned = []
+        g.floors = []
+        g.side = 0.0
         g.filters = []
         g.ticked = []
         g.order = .None
@@ -102,6 +122,8 @@ pub fn Grid.refresh(mut g: Grid, cols: [GridColumn], rows: u64, text: |u64, u64|
             g.places.push(i)
             g.hidden.push(false)
             g.widths.push(cols[i].width)
+            g.pinned.push(cols[i].pinned)
+            g.floors.push(std.num.max<f32>(cols[i].min, 1.0))
             g.filters.push("")
             g.ticked.push([])
         }
@@ -234,10 +256,11 @@ fn parse_bounds(text: str) -> Option<Bounds> {
     .Some(Bounds { min: v, max: v })
 }
 
-/// The columns that aren't hidden, from left to right.
+/// The columns that aren't hidden, from left to right. Those that stay at the left come first.
 pub fn Grid.columns(g: Grid) -> Vec<u64> {
     let out: Vec<u64> = []
-    for c in g.places { if !g.hidden[c] { out.push(c) } }
+    for c in g.places { if !g.hidden[c] && g.pinned[c] { out.push(c) } }
+    for c in g.places { if !g.hidden[c] && !g.pinned[c] { out.push(c) } }
     move out
 }
 
@@ -257,10 +280,12 @@ struct GridView { w: f32, h: f32, row: f32, count: u64, offset: f64, max: f64 }
 /// `size` is that of the whole grid; the rows get what the parts around them leave.
 fn Grid.view(g: Grid, size: ui.Size) -> GridView {
     let row = g.row_h()
-    let h = std.num.max<f32>(size.h - GRID_AROUND, row)
+    let w = std.num.max<f32>(size.w, GRID_MIN_W)
+    let bar = if g.sides(grid_room(w)).max > 0.0 { GRID_SIDE } else { 0.0 }
+    let h = std.num.max<f32>(size.h - GRID_AROUND - bar, row)
     let past = g.shown.len().to_f64() * row.to_f64() - h.to_f64()
     let max = if past > 0.0 { past } else { 0.0 }
-    GridView { w: std.num.max<f32>(size.w, GRID_MIN_W), h, row, count: g.shown.len(), offset: std.num.clamp<f64>(g.offset, 0.0, max), max }
+    GridView { w, h, row, count: g.shown.len(), offset: std.num.clamp<f64>(g.offset, 0.0, max), max }
 }
 
 /// The rows to draw, and where.
@@ -284,31 +309,81 @@ pub fn Grid.in_sight(g: Grid, size: ui.Size) -> Vec<u64> {
     move out
 }
 
-/// The scroll bar's thumb: its top and height.
-fn GridView.thumb(s: GridView) -> (f32, f32) {
-    let view = s.h.to_f64()
-    let h = std.num.max<f64>(view * view / (view + s.max), std.num.min<f64>(GRID_THUMB.to_f64(), view * 0.5))
-    let y = if s.max > 0.0 { s.offset / s.max * (view - h) } else { 0.0 }
+/// A scroll bar: how much is in sight, how far it can scroll, and where it is.
+@derive(Copy)
+struct GridTrack { view: f64, max: f64, offset: f64, side: bool = false }
+
+/// The thumb: its start and length.
+fn GridTrack.thumb(s: GridTrack) -> (f32, f32) {
+    let h = std.num.max<f64>(s.view * s.view / (s.view + s.max), std.num.min<f64>(GRID_THUMB.to_f64(), s.view * 0.5))
+    let y = if s.max > 0.0 { s.offset / s.max * (s.view - h) } else { 0.0 }
     (y.to_f32(), h.to_f32())
 }
 
-/// What a drag on the scroll bar asks for. The pointer was pressed at `from` and is at `to`, from the bar's top.
-fn GridView.drag(s: GridView, kind: ui.DragKind, from: f32, to: f32) -> GridAct {
+/// What a drag asks for. The pointer was pressed at `from` and is at `to`, from the start of the bar.
+fn GridTrack.drag(s: GridTrack, kind: ui.DragKind, from: f32, to: f32) -> GridAct {
     let (y, h) = s.thumb()
-    let scale = s.max / std.num.max<f64>((s.h - h).to_f64(), 1.0)
+    let scale = s.max / std.num.max<f64>(s.view - h.to_f64(), 1.0)
     // A press beside the thumb brings its middle there.
     let start = if from < y || from > y + h { (from - h * 0.5).to_f64() * scale } else { s.offset }
-    .Bar { kind, from: std.num.clamp<f64>(start, 0.0, s.max), by: (to - from).to_f64() * scale }
+    .Bar { kind, side: s.side, from: std.num.clamp<f64>(start, 0.0, s.max), by: (to - from).to_f64() * scale }
 }
 
-fn GridView.room(s: GridView) -> f32 { s.w - 2.0 - GRID_CHECK - GRID_BAR }
+/// The width that all columns share in a grid of the width `w`.
+fn grid_room(w: f32) -> f32 { w - 2.0 - GRID_CHECK - GRID_BAR }
 
-/// The width of each of `seen`: their own widths, scaled to fill `room`, and none too narrow to use.
+/// The columns from left to right, and how far they are scrolled.
+struct GridSides {
+    seen: Vec<u64>, widths: Vec<f32>
+    /// How many of them stay at the left, and their width.
+    fixed: u64 = 0, left: f32 = 0.0
+    /// The width that the others are seen through. `max` is 0 while all columns fit.
+    view: f32, x: f32 = 0.0, max: f32 = 0.0
+}
+
+fn Grid.sides(g: Grid, room: f32) -> GridSides {
+    let seen = g.columns()
+    let widths = g.fitted(seen, room)
+    let total: f32 = 0.0
+    for w in widths { total += w }
+    if total <= room + 0.5 { return GridSides { seen, widths, view: room } }
+    // One point is for the line between those that stay and the others.
+    let (fixed, left): (u64, f32) = (0, 0.0)
+    for i in 0..seen.len() { if g.pinned[seen[i]] { fixed += 1; left += widths[i] } }
+    if fixed == seen.len() || left > room - 1.0 - GRID_LEAVE { fixed = 0; left = 0.0 }
+    let view = room - 1.0 - left
+    let max = total - left - view
+    GridSides { seen, widths, fixed, left, view, x: std.num.clamp<f32>(g.side, 0.0, max), max }
+}
+
+/// The part of a column in sight: the `k`th of `seen`, where it starts, how much of it there is, and how much is cut off at its left.
+/// `edge` is for the first of those that scroll.
+@derive(Copy)
+struct GridSlot { k: u64, at: f32, w: f32, cut: f32, edge: bool = false }
+
+fn GridSides.slots(s: GridSides) -> Vec<GridSlot> {
+    let out: Vec<GridSlot> = []
+    let at: f32 = 0.0
+    let edge = true
+    for k in 0..s.seen.len() {
+        let w = s.widths[k]
+        if s.max <= 0.0 || k < s.fixed { out.push(GridSlot { k, at, w, cut: 0.0 }); at += w; continue }
+        let from = at - s.left - s.x
+        let (a, b) = (std.num.max<f32>(from, 0.0), std.num.min<f32>(from + w, s.view))
+        // What is less than half a point wide isn't worth it.
+        if b - a > 0.5 { out.push(GridSlot { k, at: s.left + 1.0 + a, w: b - a, cut: a - from, edge }); edge = false }
+        at += w
+    }
+    move out
+}
+
+fn GridSides.track(s: GridSides) -> GridTrack { GridTrack { view: s.view.to_f64(), max: s.max.to_f64(), offset: s.x.to_f64(), side: true } }
+
+/// The width of each of `seen`: their own widths, scaled to fill `room`, and none narrower than its floor. They can take more
+/// than `room` then.
 fn Grid.fitted(g: Grid, seen: Vec<u64>, room: f32) -> Vec<f32> {
     let out: Vec<f32> = []
     let n = seen.len()
-    if n == 0 { return move out }
-    let least = std.num.min<f32>(GRID_MIN_COL, room / n.to_f32())
     for _ in seen { out.push(0.0) }
     // Each round fixes the columns that would get too narrow, and shares the rest among the others.
     for _ in 0..n {
@@ -316,6 +391,7 @@ fn Grid.fitted(g: Grid, seen: Vec<u64>, room: f32) -> Vec<f32> {
         for i in 0..n { if out[i] > 0.0 { left -= out[i] } else { total += std.num.max<f32>(g.widths[seen[i]], 1.0) } }
         let again = false
         for i in 0..n {
+            let least = g.floors[seen[i]]
             if out[i] == 0.0 && std.num.max<f32>(g.widths[seen[i]], 1.0) * left / total < least { out[i] = least; again = true }
         }
         if again { continue }
@@ -359,11 +435,14 @@ pub fn Grid.apply<Msg>(mut g: Grid, move act: GridAct, cols: [GridColumn], rows:
             // The search looks only at columns that are shown.
             if g.search != "" { g.sift(cols, rows, text) }
         }
+        .Pin(col) => { g.pinned[col] = !g.pinned[col]; g.panel = .Closed }
         .Move { col, right } => {
             let seen = g.columns()
             for i in 0..seen.len() {
                 if seen[i] != col || (if right { i + 1 >= seen.len() } else { i == 0 }) { continue }
                 let other = seen[if right { i + 1 } else { i - 1 }]
+                // Those that stay and the others don't mix.
+                if g.pinned[other] != g.pinned[col] { break }
                 for k in 0..g.places.len() {
                     if g.places[k] == col { g.places[k] = other } else if g.places[k] == other { g.places[k] = col }
                 }
@@ -376,32 +455,57 @@ pub fn Grid.apply<Msg>(mut g: Grid, move act: GridAct, cols: [GridColumn], rows:
             g.offset = top * g.row_h().to_f64()
         }
         .ScrollTo(x) => g.offset = x
-        .Bar { kind, from, by } => {
+        .ScrollSide(x) => g.side = x
+        .Bar { kind, side, from, by } => {
             if kind is .Start { g.held_offset = from }
-            g.offset = if kind is .Cancel { g.held_offset } else { std.num.max<f64>(g.held_offset + by, 0.0) }
+            let to = if kind is .Cancel { g.held_offset } else { std.num.max<f64>(g.held_offset + by, 0.0) }
+            if side { g.side = to.to_f32() } else { g.offset = to }
         }
-        .Resize { kind, col, by, room } => g.resize(kind, col, by, room)
-        .Nudge { col, by, room } => { g.resize(.Start, col, 0.0, room); g.resize(.End, col, by, room) }
+        .Resize { kind, col, by, room } => g.resize(kind, col, by, room, cols)
+        .Nudge { col, by, room } => { g.resize(.Start, col, 0.0, room, cols); g.resize(.End, col, by, room, cols) }
     }
 }
 
-/// What one column gains, the next one loses.
-fn Grid.resize(mut g: Grid, kind: ui.DragKind, col: u64, by: f32, room: f32) {
+/// While all columns fit, what one gains, the next one loses. While they scroll, each has its own width.
+fn Grid.resize(mut g: Grid, kind: ui.DragKind, col: u64, by: f32, room: f32, cols: [GridColumn]) {
     let seen = g.columns()
     if kind is .Start {
         let now = g.fitted(seen, room)
         for i in 0..seen.len() { g.widths[seen[i]] = now[i] }
         g.held_widths = g.widths.clone()
+        g.held_floors = g.floors.clone()
     }
     if g.held_widths.len() != g.widths.len() { return }
+    if kind is .Cancel {
+        g.widths = g.held_widths.clone()
+        g.floors = g.held_floors.clone()
+        return
+    }
+    let total: f32 = 0.0
+    for c in seen { total += g.held_widths[c] }
+    let was = g.held_widths[col]
+    if total > room + 0.5 {
+        // Not so narrow that the columns would fit, as all of them would change then.
+        let w = std.num.max<f32>(was + by, std.num.max<f32>(cols[col].min, was + room - total))
+        g.widths[col] = w
+        g.floors[col] = w
+        if g.pinned[col] { return }
+        // The line under the pointer must stay in sight, or the drag would end.
+        let s = g.sides(room)
+        let right: f32 = -s.left
+        for i in 0..s.seen.len() { right += s.widths[i]; if s.seen[i] == col { break } }
+        g.side = std.num.max<f32>(s.x, right - s.view)
+        return
+    }
     for i in 0..seen.len() {
         if seen[i] != col || i + 1 >= seen.len() { continue }
         let next = seen[i + 1]
-        let both = g.held_widths[col] + g.held_widths[next]
-        let least = std.num.min<f32>(GRID_MIN_COL, both * 0.5)
-        let w = if kind is .Cancel { g.held_widths[col] } else { std.num.clamp<f32>(g.held_widths[col] + by, least, both - least) }
+        let both = was + g.held_widths[next]
+        let (least, other) = (std.num.min<f32>(cols[col].min, both * 0.5), std.num.min<f32>(cols[next].min, both * 0.5))
+        let w = std.num.clamp<f32>(was + by, least, both - other)
         g.widths[col] = w
         g.widths[next] = both - w
+        for c in [col, next] { g.floors[c] = std.num.min<f32>(g.held_floors[c], g.widths[c]) }
         break
     }
 }
@@ -430,25 +534,26 @@ fn fit_line<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> st
 ///
 /// The search field is `key/tools/search/input`, titles are `key/head/h:<col>/top/title/action`, their menus
 /// `key/head/h:<col>/top/menu/action`, and checkboxes `key/head/all/action` and `key/body/view/rows/<row>/row/check/action`.
-/// With the keyboard focus on `key/body`, the arrow keys, Page Up, Page Down, Home and End scroll.
+/// With the keyboard focus on `key/body`, the arrow keys, Page Up, Page Down, Home and End scroll. Only the columns in sight are
+/// drawn, as with the rows, and what `cell` draws is in `key/body/view/rows/<row>/row/c:<col>/in`.
 pub fn data_grid<Msg>(
     mut v: ui.View<Msg>, t: Theme, key: str, cols: [GridColumn], g: Grid, size: ui.Size, text: |u64, u64| -> str,
     cell: |mut ui.View<Msg>, u64, u64| -> bool, send: |move GridAct| -> Msg, tone: Tone = .Primary,
 ) {
-    let seen = g.columns()
     let s = g.view(size)
-    let widths = g.fitted(seen, s.room())
+    let sides = g.sides(grid_room(s.w))
+    let slots = sides.slots()
     let frame = v.style(ui.Style { pad: ui.Insets.all(1.0), ..paper_style(t, .Outlined) })
     let whole = v.open_col(key, ui.Box { w: .Fixed { pt: s.w }, style: frame })
     grid_tools(mut v, t, cols, g, s, send, tone)
     divider(mut v, t, "above")
-    grid_head(mut v, t, cols, g, s, seen, widths, send, tone)
+    grid_head(mut v, t, cols, g, s, sides, slots, send, tone)
     divider(mut v, t, "below")
 
     let c = t.tone(tone)
     let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), focus_for: v.scope_id().child("body") })
-    let body = v.open_col("body", ui.Box { h: .Fixed { pt: s.h }, style: ring })
-    let view = v.open_row("view", ui.Box { h: .Fill })
+    let body = v.open_col("body", ui.Box { h: .Fixed { pt: s.h + (if sides.max > 0.0 { GRID_SIDE } else { 0.0 }) }, style: ring })
+    let view = v.open_row("view", ui.Box { h: .Fixed { pt: s.h } })
     if g.shown.len() == 0 {
         v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
             sang.text(mut v, t, "text", "No rows to show", ink: .Muted)
@@ -468,22 +573,25 @@ pub fn data_grid<Msg>(
             })
             let row = v.open_row("row", ui.Box { h: .Fill, align: .Center, style: st })
             v.spacer("lead", .Fixed { pt: 16.0 }, .Fixed { pt: 0.0 })
-            let name = if seen.len() > 0 { text(r, seen[0]) } else { "row" }
+            let name = if sides.seen.len() > 0 { text(r, sides.seen[0]) } else { "row" }
             check_cell(mut v, t, "check", "Select ${name}", tone, Check.of(on), send(.Pick(.One(r))))
             v.spacer("gap", .Fixed { pt: GRID_CHECK - 34.0 }, .Fixed { pt: 0.0 })
-            for k in 0..seen.len() {
-                let col = seen[k]
+            for x in slots {
+                let col = sides.seen[x.k]
+                let wide = sides.widths[x.k]
+                if x.edge { grid_edge(mut v, t, sides) }
                 let clip = v.style(ui.Style { clip_children: true })
-                let end = cols[col].number
-                let slot = v.open_row("c:${col}", ui.Box {
-                    w: .Fixed { pt: widths[k] }, h: .Fill, align: .Center, justify: if end { .End } else { .Start }
-                    pad: ui.Insets.xy(8.0, 0.0), style: clip
+                // Aligned to the end, what is too wide hangs out at the left.
+                let slot = v.open_row("c:${col}", ui.Box { w: .Fixed { pt: x.w }, h: .Fill, justify: if x.cut > 0.0 { .End } else { .Start }, style: clip })
+                let inside = v.open_row("in", ui.Box {
+                    w: .Fixed { pt: grid_inner(x, wide) }, h: .Fill, align: .Center, justify: if cols[col].number { .End } else { .Start }, pad: ui.Insets.xy(8.0, 0.0)
                 })
                 if !cell(mut v, r, col) {
                     let font = t.font(.Body, .Left)
-                    let shown = fit_line(mut v, text(r, col), font, widths[k] - 16.0)
+                    let shown = fit_line(mut v, text(r, col), font, wide - 16.0)
                     v.text("text", shown, v.style(ui.Style { font, color: .Some(t.palette.text) }))
                 }
+                v.end(move inside)
                 v.end(move slot)
             }
             v.end(move row)
@@ -494,8 +602,19 @@ pub fn data_grid<Msg>(
     }
     grid_bar(mut v, t, s, send)
     v.end(move view)
+    if sides.max > 0.0 { grid_side_bar(mut v, t, sides, send) }
     v.end(move body)
     v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        // A finger never moves quite straight, so only the larger part of it counts.
+        let across: f32 = match e.kind {
+            .Wheel { dx, dy, .. } => if std.f32.is_finite(dx) && dx.abs() > dy.abs() { dx } else { 0.0 }
+            .Key { key: k, .. } => if e.mods == (ui.Mods {}) { match k { .Left => -60.0, .Right => 60.0, _ => 0.0 } } else { 0.0 }
+            _ => 0.0
+        }
+        if across != 0.0 {
+            let to = std.num.clamp<f32>(sides.x + across, 0.0, sides.max)
+            return if to == sides.x { .Pass } else { .Send(send(.ScrollSide(to))) }
+        }
         let by: f64 = match e.kind {
             .Wheel { dy, .. } => if std.f32.is_finite(dy) { dy.to_f64() } else { 0.0 }
             .Key { key: k, .. } => if e.mods == (ui.Mods {}) { s.key(k) } else { 0.0 }
@@ -516,6 +635,14 @@ pub fn data_grid<Msg>(
         sang.text(mut v, t, "rows", row_count(n, all), variant: .Caption, ink: .Muted)
     }
     v.end(move whole)
+}
+
+/// How wide the whole column is drawn in its slot. One that is cut off at both ends only gets what is left of its right end.
+fn grid_inner(x: GridSlot, wide: f32) -> f32 { if x.cut > 0.0 { x.cut + x.w } else { wide } }
+
+/// The line between the columns that stay and those that scroll, once there is something behind it.
+fn grid_edge<Msg>(mut v: ui.View<Msg>, t: Theme, s: GridSides) {
+    v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(if s.x > 0.0 { t.palette.divider } else { ui.Color.clear() }) }) })
 }
 
 /// Such as "1 row", or "2 of 14 rows" when a filter hides some.
@@ -608,7 +735,7 @@ fn grid_chips<Msg>(mut v: ui.View<Msg>, t: Theme, cols: [GridColumn], g: Grid, r
 }
 
 fn grid_head<Msg>(
-    mut v: ui.View<Msg>, t: Theme, cols: [GridColumn], g: Grid, s: GridView, seen: Vec<u64>, widths: Vec<f32>,
+    mut v: ui.View<Msg>, t: Theme, cols: [GridColumn], g: Grid, s: GridView, sides: GridSides, slots: Vec<GridSlot>,
     send: |move GridAct| -> Msg, tone: Tone,
 ) {
     let st = v.style(ui.Style { bg: .Some(tint(t, 0.04)) })
@@ -616,25 +743,34 @@ fn grid_head<Msg>(
     v.spacer("lead", .Fixed { pt: 16.0 }, .Fixed { pt: 0.0 })
     check_cell(mut v, t, "all", "Select all rows", tone, check_all(g.shown.len(), |i| g.picked[g.shown[i]]), send(.Pick(.All)))
     v.spacer("gap", .Fixed { pt: GRID_CHECK - 34.0 }, .Fixed { pt: 0.0 })
-    let x = GRID_CHECK
-    for k in 0..seen.len() {
-        let c = seen[k]
+    let count = sides.seen.len()
+    for x in slots {
+        let k = x.k
+        let c = sides.seen[k]
+        let wide = grid_inner(x, sides.widths[k])
         let open = g.panel == .Column(c)
-        let slot = v.open_col("h:${c}", ui.Box { w: .Fixed { pt: widths[k] }, h: .Fill })
+        if x.edge { grid_edge(mut v, t, sides) }
+        let slot = v.open_col("h:${c}", ui.Box { w: .Fixed { pt: x.w }, h: .Fill })
         let id = v.scope_id()
-        let top = v.open_row("top", ui.Box { h: .Fixed { pt: GRID_HEAD }, align: .Center })
-        grid_title(mut v, t, cols[c], g, c, widths[k] - 28.0 - GRID_GRIP, send)
+        // Only this part is clipped, as the menu hangs out of the slot.
+        let top = v.open_row("top", ui.Box {
+            h: .Fixed { pt: GRID_HEAD }, align: .Center, justify: if x.cut > 0.0 { .End } else { .Start }, style: v.style(ui.Style { clip_children: sides.max > 0.0 })
+        })
+        grid_title(mut v, t, cols[c], g, c, wide - 28.0 - GRID_GRIP, send)
         let menu = id.child("top").child("menu").child("action")
         let panel = id.child("popup").child("panel")
         let first = if cols[c].filterable && cols[c].choices { panel.child("choices").index(0).child("item").child("action") } else if cols[c].filterable { panel.child("filter").child("input") } else { panel.child("hide").child("item") }
         let flip = send(if open { .Panel { panel: .Closed, focus: menu } } else { .Panel { panel: .Column(c), focus: first } })
         let lit = g.filter_text(cols[c], c) != ""
         icon_button(mut v, t, "menu", "${cols[c].title} column", if lit { "line.3.horizontal.decrease.circle.fill" } else { "ellipsis" }, move flip, size: .Sm, tone: if lit { tone } else { .Neutral })
-        if k + 1 < seen.len() { grid_grip(mut v, t, cols[c].title, c, s.room(), send) } else { v.spacer("grip", .Fixed { pt: GRID_GRIP }, .Fixed { pt: 0.0 }) }
+        if k + 1 < count || sides.max > 0.0 { grid_grip(mut v, t, cols[c].title, c, grid_room(s.w), send) } else { v.spacer("grip", .Fixed { pt: GRID_GRIP }, .Fixed { pt: 0.0 }) }
         v.end(move top)
-        if open { grid_menu(mut v, t, cols[c], g, c, k, seen.len(), x + GRID_MENU > s.w, menu, send, tone) }
+        if open {
+            let first = k == 0 || g.pinned[sides.seen[k - 1]] != g.pinned[c]
+            let last = k + 1 >= count || g.pinned[sides.seen[k + 1]] != g.pinned[c]
+            grid_menu(mut v, t, cols[c], g, c, first, last, count, GRID_CHECK + x.at + GRID_MENU > s.w, menu, send, tone)
+        }
         v.end(move slot)
-        x += widths[k]
     }
     v.end(move head)
 }
@@ -684,7 +820,7 @@ fn grid_grip<Msg>(mut v: ui.View<Msg>, t: Theme, title: str, col: u64, room: f32
 }
 
 fn grid_menu<Msg>(
-    mut v: ui.View<Msg>, t: Theme, col: GridColumn, g: Grid, c: u64, at: u64, count: u64, align_end: bool, menu: ui.Id,
+    mut v: ui.View<Msg>, t: Theme, col: GridColumn, g: Grid, c: u64, first: bool, last: bool, count: u64, align_end: bool, menu: ui.Id,
     send: |move GridAct| -> Msg, tone: Tone,
 ) {
     v.key(.Escape, ui.Mods {}, send(.Panel { panel: .Closed, focus: menu }))
@@ -716,8 +852,9 @@ fn grid_menu<Msg>(
         grid_entry(mut v, t, "unsort", "Clear sort", "arrow.up.arrow.down", false, send(.Order(.None)), sorted is .None)
         divider(mut v, t, "line2")
     }
-    grid_entry(mut v, t, "left", "Move left", "arrow.left", false, send(.Move { col: c, right: false }), at == 0)
-    grid_entry(mut v, t, "right", "Move right", "arrow.right", false, send(.Move { col: c, right: true }), at + 1 >= count)
+    grid_entry(mut v, t, "left", "Move left", "arrow.left", false, send(.Move { col: c, right: false }), first)
+    grid_entry(mut v, t, "right", "Move right", "arrow.right", false, send(.Move { col: c, right: true }), last)
+    grid_entry(mut v, t, "pin", if g.pinned[c] { "Unpin" } else { "Pin to the left" }, if g.pinned[c] { "pin.slash" } else { "pin" }, false, send(.Pin(c)))
     grid_entry(mut v, t, "hide", "Hide column", "eye.slash", false, send(.Hide(c)), count <= 1)
     popup_end(mut v, move panel)
 }
@@ -728,17 +865,39 @@ fn grid_entry<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, symbol: 
 
 fn grid_bar<Msg>(mut v: ui.View<Msg>, t: Theme, s: GridView, send: |move GridAct| -> Msg) {
     if s.max <= 0.0 { v.spacer("bar", .Fixed { pt: GRID_BAR }, .Fixed { pt: 0.0 }); return }
-    let (y, h) = s.thumb()
+    let track = GridTrack { view: s.h.to_f64(), max: s.max, offset: s.offset }
+    let (y, h) = track.thumb()
     v.stack("bar", ui.Box { w: .Fixed { pt: GRID_BAR }, h: .Fill }) { mut v =>
         let id = v.scope_id().child("action")
         bare_button(mut v, "Scroll bar", send(.ScrollTo(s.offset)))
-        v.on_drag(|e: ui.DragEvent| -> Option<Msg> { .Some(send(s.drag(e.kind, e.start_y - e.rect.y, e.y - e.rect.y))) })
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> { .Some(send(track.drag(e.kind, e.start_y - e.rect.y, e.y - e.rect.y))) })
         v.describe_range(s.offset.to_f32(), 0.0, s.max.to_f32())
         v.col("track", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: y })
             let st = v.style(ui.Style { corners: .Capsule, bg: .Some(tint(t, if v.is_hovered(id) { 0.42 } else { 0.26 })) })
             v.col("thumb", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: h }, style: st }) { mut v => v.spacer("fill", .Fill, .Fill) }
+        }
+    }
+}
+
+/// Under the columns that scroll.
+fn grid_side_bar<Msg>(mut v: ui.View<Msg>, t: Theme, s: GridSides, send: |move GridAct| -> Msg) {
+    let track = s.track()
+    let (x, w) = track.thumb()
+    v.row("across", ui.Box { h: .Fixed { pt: GRID_SIDE } }) { mut v =>
+        v.spacer("lead", .Fixed { pt: GRID_CHECK + s.left + 1.0 }, .Fixed { pt: 0.0 })
+        v.stack("bar", ui.Box { w: .Fixed { pt: s.view }, h: .Fill }) { mut v =>
+            let id = v.scope_id().child("action")
+            bare_button(mut v, "Scroll sideways", send(.ScrollSide(s.x)))
+            v.on_drag(|e: ui.DragEvent| -> Option<Msg> { .Some(send(track.drag(e.kind, e.start_x - e.rect.x, e.x - e.rect.x))) })
+            v.describe_range(s.x, 0.0, s.max)
+            v.row("track", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.spacer("before", .Fixed { pt: x }, .Fixed { pt: 0.0 })
+                let st = v.style(ui.Style { corners: .Capsule, bg: .Some(tint(t, if v.is_hovered(id) { 0.42 } else { 0.26 })) })
+                v.row("thumb", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 6.0 }, style: st }) { mut v => v.spacer("fill", .Fill, .Fill) }
+            }
         }
     }
 }

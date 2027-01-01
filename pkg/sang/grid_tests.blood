@@ -222,8 +222,8 @@ test "the menu of a column takes the focus to its filter, and Escape gives it ba
 test "a cell can be drawn by the caller" {
     let s = app(4)
     let w = open(mut s)
-    assert w.rect_of(row(0).child("c:2").child("own")) is .Some
-    assert w.rect_of(row(1).child("c:2").child("text")) is .Some
+    assert w.rect_of(row(0).child("c:2").child("in").child("own")) is .Some
+    assert w.rect_of(row(1).child("c:2").child("in").child("text")) is .Some
 }
 
 test "long text ends in an ellipsis and fits" {
@@ -348,4 +348,105 @@ test "in_sight gives the rows that are drawn, as the grid scrolls, sorts and gro
 test "the count of rows fits one row" {
     assert sang.row_count(1, 1) == "1 row" && sang.row_count(0, 1) == "0 of 1 row"
     assert sang.row_count(0, 0) == "0 rows" && sang.row_count(1, 14) == "1 of 14 rows" && sang.row_count(1200, 1200) == "1,200 rows"
+}
+
+const WIDE: [sang.GridColumn; 5] = [
+    sang.GridColumn { title: "Name", width: 120.0, min: 120.0, pinned: true }, sang.GridColumn { title: "A", width: 200.0, min: 200.0 }, sang.GridColumn { title: "B", width: 200.0, min: 200.0 }
+    sang.GridColumn { title: "C", width: 200.0, min: 200.0 }, sang.GridColumn { title: "D", width: 200.0, min: 200.0 }
+]
+fn wide_text(r: u64, c: u64) -> str { "${r}-${c}" }
+struct Wide { g: sang.Grid, w: f32 = 600.0 }
+fn wide() -> Wide { Wide { g: sang.Grid.new(WIDE, 100, wide_text) } }
+fn draw_wide(s: Wide, mut v: ui.View<Msg>) { sang.data_grid(mut v, sang.Theme.light(), "it", WIDE, s.g, ui.Size { w: s.w, h: 375.0 }, wide_text, |_, _, _| false, |move a| .Grid(move a)) }
+fn on_wide(mut s: Wide, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Grid(a) => s.g.apply(move a, WIDE, 100, wide_text, mut cmds) }
+    move cmds
+}
+fn wide_act(mut s: Wide, move a: sang.GridAct) { let _ = on_wide(mut s, .Grid(move a), ui.Cmds.new<Msg>()) }
+fn wide_frame(mut s: Wide, mut w: ui.Scene<Msg>) {
+    w.input_with(mut s, .Tick { now_ns: w.now_ns + 2_000_000_000 }, draw_wide, on_wide)
+    w.invalidate()
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_wide)
+}
+fn wide_drag(mut s: Wide, mut w: ui.Scene<Msg>, id: ui.Id, dx: f32) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w * 0.5, r.y + 4.0)
+    w.input_with(mut s, .Down { x, y }, draw_wide, on_wide)
+    w.input_with(mut s, .Move { x: x + dx, y }, draw_wide, on_wide)
+    w.input_with(mut s, .Up { x: x + dx, y }, draw_wide, on_wide)
+    wide_frame(mut s, mut w)
+}
+fn open_wide(mut s: Wide) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(512, 1200.0, 700.0)
+    wide_frame(mut s, mut w)
+    move w
+}
+fn near(w: ui.Scene<Msg>, id: ui.Id, x: f32, wide: f32) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    (r.x - x).abs() < 0.6 && (r.w - wide).abs() < 0.6
+}
+
+test "columns that don't fit scroll sideways, under those that stay" {
+    let s = wide()
+    let w = open_wide(mut s)
+    let .Some(name) = w.rect_of(head(0)) else { assert false; return }
+    let .Some(a) = w.rect_of(head(1)) else { assert false; return }
+    assert name.w == 120.0 && a.w == 200.0 && w.rect_of(head(4)) is .None
+    w.input_with(mut s, .Wheel { x: a.x, y: 200.0, dy: 3.0, dx: 50.0 }, draw_wide, on_wide)
+    wide_frame(mut s, mut w)
+    // 50 points of it are behind the name, and its content hangs out at the left.
+    assert near(w, head(0), name.x, 120.0) && near(w, head(1), a.x, 150.0) && near(w, head(1).child("top").child("title"), a.x - 50.0, 163.0)
+    assert near(w, row(0).child("c:1").child("in"), a.x - 50.0, 200.0) && near(w, head(2), a.x + 150.0, 200.0)
+    // To the end, and no further.
+    w.input_with(mut s, .Focus { id: ui.key("it").child("body") }, draw_wide, on_wide)
+    for _ in 0..20u64 { w.input_with(mut s, .Key { key: .Right }, draw_wide, on_wide) }
+    wide_frame(mut s, mut w)
+    let .Some(d) = w.rect_of(head(4)) else { assert false; return }
+    assert (d.x + d.w - (s.w - 15.0)).abs() < 0.6 && d.w == 200.0 && w.rect_of(head(1)) is .None
+    wide_drag(mut s, mut w, ui.key("it").child("body").child("across").child("bar").child("action"), -2000.0)
+    assert near(w, head(1), a.x, 200.0)
+    // The bar takes its place from the rows, not from the page.
+    assert (bottom(w) - 374.0).abs() < 0.1
+    // With more room, all fit and fill it.
+    wide_act(mut s, .ScrollSide(300.0))
+    s.w = 1100.0
+    wide_frame(mut s, mut w)
+    assert w.rect_of(head(1)) is .Some && w.rect_of(head(4)) is .Some && w.rect_of(ui.key("it").child("body").child("across")) is .None
+}
+
+test "while the columns scroll, each has its own width" {
+    let s = wide()
+    let w = open_wide(mut s)
+    wide_drag(mut s, mut w, head(1).child("top").child("grip").child("action"), 70.0)
+    assert s.g.widths[1] == 270.0 && s.g.widths[2] == 200.0
+    // Its line follows out of sight.
+    wide_drag(mut s, mut w, head(1).child("top").child("grip").child("action"), 400.0)
+    assert s.g.widths[1] == 670.0
+    let .Some(b) = w.rect_of(head(1)) else { assert false; return }
+    assert (b.x + b.w - (s.w - 15.0)).abs() < 0.6
+    wide_drag(mut s, mut w, head(1).child("top").child("grip").child("action"), -2000.0)
+    assert s.g.widths[1] == 200.0
+}
+
+test "columns are pinned and let go in their menu, and move only among their own" {
+    let s = wide()
+    let w = open_wide(mut s)
+    let .Some(a) = w.rect_of(head(1)) else { assert false; return }
+    wide_act(mut s, .Move { col: 1, right: false })
+    assert s.g.columns() == [0u64, 1, 2, 3, 4]
+    wide_act(mut s, .Panel { panel: .Column(2), focus: ui.Id.none() })
+    wide_frame(mut s, mut w)
+    wide_drag(mut s, mut w, head(2).child("popup").child("panel").child("pin").child("item"), 0.0)
+    assert s.g.pinned[2] && s.g.columns() == [0u64, 2, 1, 3, 4] && s.g.panel is .Closed
+    wide_act(mut s, .Move { col: 2, right: false })
+    assert s.g.columns() == [2u64, 0, 1, 3, 4]
+    wide_act(mut s, .ScrollSide(100.0))
+    wide_frame(mut s, mut w)
+    assert w.rect_of(head(0)) is .Some && near(w, head(2), a.x - 121.0, 200.0)
+    // Too many that stay would leave nothing to scroll in.
+    wide_act(mut s, .Pin(1))
+    wide_act(mut s, .ScrollSide(1.0e6))
+    wide_frame(mut s, mut w)
+    assert w.rect_of(head(4)) is .Some && w.rect_of(head(2)) is .None
 }

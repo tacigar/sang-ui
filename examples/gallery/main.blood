@@ -314,13 +314,16 @@ fn data(s: State, t: sang.Theme, mut v: ui.View<Msg>) {
 }
 
 const ORDERS: u64 = 10_000
-const ORDER_COLS: [sang.GridColumn; 6] = [
-    sang.GridColumn { title: "Order", width: 90.0 }
-    sang.GridColumn { title: "Customer", width: 170.0 }
-    sang.GridColumn { title: "City", width: 140.0 }
-    sang.GridColumn { title: "Status", width: 120.0, choices: true }
-    sang.GridColumn { title: "Total", width: 120.0, number: true }
-    sang.GridColumn { title: "Date", width: 120.0 }
+const ORDER_COLS: [sang.GridColumn; 9] = [
+    sang.GridColumn { title: "Order", width: 95.0, min: 95.0, pinned: true }
+    sang.GridColumn { title: "Customer", width: 170.0, min: 140.0 }
+    sang.GridColumn { title: "City", width: 140.0, min: 120.0 }
+    sang.GridColumn { title: "Status", width: 120.0, min: 115.0, choices: true }
+    sang.GridColumn { title: "Total", width: 120.0, min: 110.0, number: true }
+    sang.GridColumn { title: "Date", width: 120.0, min: 115.0 }
+    sang.GridColumn { title: "Payment", width: 140.0, min: 130.0, choices: true }
+    sang.GridColumn { title: "Shipped by", width: 130.0, min: 130.0, choices: true }
+    sang.GridColumn { title: "Weight (kg)", width: 130.0, min: 130.0, number: true }
 ]
 const STATUSES: [str; 4] = ["Paid", "Sent", "Waiting", "Returned"]
 const STATUS_TONES: [sang.Tone; 4] = [.Success, .Info, .Warning, .Error]
@@ -335,7 +338,10 @@ fn order_text(row: u64, col: u64) -> str {
         2 => CITIES[made_up(row, 2, 10)].clone()
         3 => STATUSES[made_up(row, 3, 4)].clone()
         4 => std.text.fmt_f64_fixed(made_up(row, 4, 200_000).to_f64() / 100.0, 2)
-        _ => "${std.time.add_days(TODAY, -(made_up(row, 5, 700).to_i64()))}"
+        5 => "${std.time.add_days(TODAY, -(made_up(row, 5, 700).to_i64()))}"
+        6 => ["Card", "Bank transfer", "Cash"][made_up(row, 6, 3)].clone()
+        7 => ["Road", "Rail", "Sea", "Air"][made_up(row, 7, 4)].clone()
+        _ => std.text.fmt_f64_fixed(made_up(row, 8, 300).to_f64() / 10.0, 1)
     }
 }
 
@@ -756,6 +762,10 @@ pub fn main() -> u8 {
             }
             if args[i] == "--status" { s.orders.ticked[3] = ["Paid", "Sent"]; s.orders.panel = .Column(3); s.orders.refresh(ORDER_COLS, ORDERS, order_text) }
             if args[i] == "--no-orders" { s.orders.search = "nobody"; s.orders.refresh(ORDER_COLS, ORDERS, order_text) }
+            if args[i] == "--sideways" {
+                let cmds = ui.Cmds.new<Msg>()
+                s.orders.apply(.ScrollSide(150.0), ORDER_COLS, ORDERS, order_text, mut cmds)
+            }
             if args[i] == "--columns" { s.orders.panel = .Columns; s.orders.dense = true }
             if args[i] == "--skills" { s.skills_open = true }
             if args[i] == "--notes" {
